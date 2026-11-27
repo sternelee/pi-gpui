@@ -6,6 +6,11 @@ edition = "2024"
 license = "MIT"
 publish = false
 
+[features]
+# The octet backend, ported in docs/OCTET_BACKEND.md. Off until it replaces pi
+# (stage 5); build and test it with `--features octet`.
+octet = ["dep:octet-agent", "dep:octet-ai", "dep:tokio", "dep:url", "dep:http"]
+
 [dependencies]
 # gpui-fast is Zed's GPUI with retained-mode rendering and scroll layer caching.
 # It ships under its own name and is aliased to the `gpui` our code imports.
@@ -25,6 +30,14 @@ regex = "1"
 libc = "0.2"
 # Already comes with gpui; decodes plugin view frames without the async asset cache.
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+# octet's engine, linked into this process (feature `octet`). Cargo fetches the
+# tag once; `Cargo.lock` pins the commit, so a new octet is a tag change.
+octet-agent = { git = "https://github.com/skaft-software/octet", tag = "v0.10.7", optional = true }
+octet-ai = { git = "https://github.com/skaft-software/octet", tag = "v0.10.7", optional = true }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "net", "io-util"], optional = true }
+# Both already come with gpui; octet endpoint construction reads them directly.
+url = { version = "2", optional = true }
+http = { version = "1", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Builds the windowed `Application`; gpui-fast keeps the platform backends in
@@ -39,16 +52,10 @@ block = "0.1"
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui_platform = { package = "gpui-fast-platform", version = "0.1.19", features = ["wayland", "x11"] }
 
-[dev-dependencies]
-# The octet backend spike: octet's engine, linked in-process instead of pi over
-# RPC. See docs/OCTET_BACKEND.md. Cargo fetches the tag once; `Cargo.lock` pins
-# the commit. Dev-only until the backend replaces src/pi.rs.
-octet-agent = { git = "https://github.com/skaft-software/octet", tag = "v0.10.7" }
-octet-ai = { git = "https://github.com/skaft-software/octet", tag = "v0.10.7" }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "io-util"] }
-# Endpoint construction for the spike, both already in the dependency tree.
-url = "2"
-http = "1"
+# Drives octet's agent loop with a local scripted provider; needs the backend.
+[[test]]
+name = "octet_backend"
+required-features = ["octet"]
 
 [profile.dev]
 # GPUI is slow in unoptimized builds; optimize dependencies, keep our code debuggable.

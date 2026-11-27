@@ -10,6 +10,8 @@ mod hub;
 mod jsonl;
 mod keys;
 mod markdown;
+#[cfg(feature = "octet")]
+mod octet;
 mod open_url;
 mod pi;
 mod pi_updates;
@@ -54,6 +56,23 @@ fn main() {
     // Release tooling: the pi versions this build supports, as JSON.
     if std::env::args().nth(1).as_deref() == Some("--pi-compat") {
         println!("{}", pi::compatibility_json());
+        return;
+    }
+    // One octet turn without the window: the backend's own check while it is
+    // built (docs/OCTET_BACKEND.md). Reads the route from the environment.
+    if std::env::args().nth(1).as_deref() == Some("--octet-turn") {
+        let prompt = std::env::args().nth(2).unwrap_or_else(|| {
+            eprintln!("pi-gpui: --octet-turn needs a prompt");
+            std::process::exit(2);
+        });
+        #[cfg(feature = "octet")]
+        octet::debug_turn(prompt);
+        #[cfg(not(feature = "octet"))]
+        {
+            let _ = prompt;
+            eprintln!("pi-gpui: built without the octet backend (--features octet)");
+            std::process::exit(2);
+        }
         return;
     }
     // Usage: pi-gpui [workspace | pi-gpui://link]. A workspace is added to

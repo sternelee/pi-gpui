@@ -120,10 +120,22 @@ GPUI (one thread)                     tokio runtime (own thread pool)
 Each stage leaves `main`-quality code; the pi backend stays until stage 5.
 
 0. **Spike** (done): link `octet-agent`/`octet-ai`, drive one turn.
-   `tests/octet_backend.rs`, dev-dependencies only.
-1. **Runtime and model**: promote the deps to `[dependencies]`, start the runtime
-   at app launch, build a session and stream one turn into a throwaway view
-   behind `--backend octet`. No product surface removed yet.
+   `tests/octet_backend.rs`.
+1. **Runtime and model** (in progress): the deps sit behind the `octet` cargo
+   feature, and `src/octet.rs` owns octet's tokio runtime plus the event
+   channel the UI will read. `--octet-turn "…"` runs one turn inside the app
+   binary with no window, which is how the wiring is checked today:
+
+   ```console
+   cargo run --features octet -- --octet-turn "say hello"
+   # OCTET_BASE_URL (ending with /), OCTET_MODEL, OCTET_API_KEY,
+   # OCTET_CONTEXT_WINDOW, OCTET_MAX_OUTPUT, OCTET_SESSION_FILE
+   ```
+
+   Still missing here: the GPUI side. The GUI keeps starting pi until stage 2
+   attaches a `ChatView` to `OctetBackend::start_turn`. The policy is already
+   `Controlled`, so a turn that wants to mutate files or run a shell prints
+   `tool denied: bash (ApprovalDenied)` until the approval card exists.
 2. **Transcript**: map `AgentEvent` to the existing rows (text, reasoning, tools,
    errors, usage), including cancellation and steering.
 3. **Sessions**: own the store (list, open, resume, rename, delete, tree, search),
