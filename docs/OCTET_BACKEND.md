@@ -276,6 +276,19 @@ started from the settings page and from the sign-in notice in the transcript,
 with a copy button for the command and a reload (⌘⇧R) after a change that
 matters to a running session.
 
+### Session tree: the seam (checked against octet 0.10.7)
+
+What the overlay needs, and where it comes from:
+
+| Need | octet API |
+|---|---|
+| every entry with its parent and text | `octet_agent::Session::entries()` → `&[Entry]` (`id`, `parent`, `timestamp_unix_ms`, `value`) and `head()` |
+| moving to an entry | `Session::checkout(EntryId)` and `Session::checkout_root()` (`crates/octet-agent/src/session/entries.rs`) |
+| what a move reports | `octet_agent::TreeNavigationResult { editor_text, summary_entry }`: the message text to put back in the composer and the abandoned-branch summary, if any |
+| summary of a branch being left | the compaction module's branch handoff (`prepare_branch_handoff` / `finish_branch_handoff`) |
+
+So the tree does not need a round trip the way pi's did (`extensions/pi-gpui-bridge.ts` exists only because pi's RPC could not hand over entries): the app owns the session file through `Session`, builds `TreeLine`s while parsing the same JSONL the catalog already reads, and moves with `checkout`. The bridge extension has no replacement to port.
+
 ## Decisions
 
 - **Tool permissions**: `EffectPolicy::Controlled`, with an approval card in the
