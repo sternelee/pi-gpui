@@ -140,9 +140,13 @@ Each stage leaves `main`-quality code; the pi backend stays until stage 5.
    without pi at all (no install check). Text, markdown, tool rows and cancel
    work:
 
+   With the feature on, octet is the backend by default; `PI_GPUI_BACKEND=pi`
+   still selects pi. A build without the feature ignores the variable and says
+   so on stderr.
+
    ```console
-   PI_GPUI_BACKEND=octet OCTET_BASE_URL=http://127.0.0.1:8000/v1/ \
-     OCTET_MODEL=my-model cargo run --features octet
+   cargo run --features octet                 # octet, octet's own model catalog
+   cargo run --features octet -- --octet-turn "hi"
    ```
 
    `src/octet/session.rs` owns the agent and its turn loop; `src/octet/bridge.rs`

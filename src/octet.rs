@@ -139,11 +139,13 @@ pub fn model_from_env() -> Result<ModelRoute, String> {
     })
 }
 
-/// Whether the app should run on octet instead of pi: `PI_GPUI_BACKEND=octet`.
+/// Whether the app runs on octet instead of pi. A build with the `octet`
+/// feature uses octet by default; `PI_GPUI_BACKEND=pi` still selects pi, which
+/// is how both backends can be compared until pi is removed (stage 5).
 pub fn enabled() -> bool {
-    matches!(
+    !matches!(
         std::env::var("PI_GPUI_BACKEND").as_deref(),
-        Ok("octet") | Ok("OCTET")
+        Ok("pi") | Ok("PI")
     )
 }
 

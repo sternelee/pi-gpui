@@ -49,6 +49,16 @@ actions!(
 fn main() {
     #[cfg(target_os = "macos")]
     migrate_data_directory();
+    // A build without the backend ignores PI_GPUI_BACKEND=octet; say so rather
+    // than silently starting pi.
+    if !cfg!(feature = "octet")
+        && matches!(
+            std::env::var("PI_GPUI_BACKEND").as_deref(),
+            Ok("octet") | Ok("OCTET")
+        )
+    {
+        eprintln!("pi-gpui: this build has no octet backend; run `cargo run --features octet`");
+    }
     if matches!(std::env::args().nth(1).as_deref(), Some("--version" | "-V")) {
         println!("pi-gpui {}", env!("CARGO_PKG_VERSION"));
         return;
