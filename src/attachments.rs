@@ -67,6 +67,9 @@ pub fn save_clipboard_image(image: &gpui::Image) -> std::io::Result<PathBuf> {
         ImageFormat::Webp => "webp",
         ImageFormat::Gif => "gif",
         ImageFormat::Svg => "svg",
+        // Neither comes from a clipboard; the bytes keep their own extension.
+        ImageFormat::Ico => "ico",
+        ImageFormat::Pnm => "pnm",
     };
     let path = std::env::temp_dir().join(format!("pi-clipboard-{}.{extension}", unique_id()));
     match image.format {

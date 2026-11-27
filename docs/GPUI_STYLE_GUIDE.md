@@ -1,6 +1,6 @@
 # GPUI: component style and practices from Zed
 
-A study of [zed-industries/zed][repo] at commit [`504a7f2cf25b817cda3998cab93473adef15f93c`][commit] (2026-11-02). Links are pinned to that commit. GPUI is pre-1.0, so code from `main` can differ from the published crate; this app uses `gpui 0.2.2` from crates.io, and the notes below call out differences we hit.
+A study of [zed-industries/zed][repo] at commit [`504a7f2cf25b817cda3998cab93473adef15f93c`][commit] (2026-11-02). Links are pinned to that commit. GPUI is pre-1.0, so code from `main` can differ from the published crate; this app uses [gpui-fast](https://github.com/longbridge/gpui-fast) 0.1.19 (`gpui = { package = "gpui-fast" }`, tracking Zed through [`f126950f9d`](https://github.com/zed-industries/zed/commit/f126950f9d3b62666f97437ae5d4ccac2272c4db)), a fork with retained-mode rendering, and the notes below call out differences we hit.
 
 The guide separates GPUI contracts, Zed conventions and recommendations for our chat client. Examples are shortened and written for this guide.
 
@@ -22,7 +22,7 @@ The guide separates GPUI contracts, Zed conventions and recommendations for our 
 | Layer | Provides |
 |---|---|
 | `gpui` | entities, contexts, render, `div`, layout, input, actions, lists, tasks |
-| `gpui_platform` (newer GPUI) | app startup and platform backends; in 0.2.2 this lives inside `gpui` |
+| `gpui_platform` (gpui-fast) | app startup (`application()`) and the platform backends, which are their own crates there; with `font-kit` on macOS |
 | Zed `ui` | Button, Label, Tooltip, list components, semantic styles, previews |
 | Zed `theme` | themes, colors, sizes and appearance settings |
 | Zed `agent_ui`, `markdown`, `editor` | application views, Markdown and the editor |
@@ -128,6 +128,10 @@ These are project conventions, not Rust rules. GPUI examples contain `unwrap()` 
 A consistent builder order helps readability: id/focus/actions, geometry, styling, events, children. That is our convention, not a GPUI requirement.
 
 Keep `impl IntoElement` typed while it is convenient. `AnyElement` is for real type boundaries: `if`/`match` branches, heterogeneous collections, the `list` API. Zed calls `.into_any_element()` exactly there. Two more traps we hit in 0.2.2 with edition 2024: `impl IntoElement` returned from a method that takes `&mut Context` captures that borrow, so such methods cannot be called from a `map` closure; return `AnyElement` there. And functions returning `impl Fn` closures produce distinct types per function, so pick one constructor when the branch is dynamic (see `Tooltip::with_optional_keys`).
+
+A custom element implements `Element`: every `Element` is an `IntoElement` through a blanket impl, so the hand-written `impl IntoElement { type Element = Self; … }` that upstream GPUI still needs is a conflicting-impl error on gpui-fast. Other signatures we had to follow when moving: `Window::focus(&handle, cx)`, `modifiers.secondary(cx)`, `track_scroll(&handle)`, `KeyBinding::new(&'static str, …)` with `KeyBinding::load(…)` for keystrokes built at runtime, and `Entity::update` returning its value instead of a `Result`.
+
+Retained mode changes what a frame costs and what a view knows. Every view in the tree (`Entity<V: Render>`, `AnyView`, cached or not) is skipped when nothing it read changed; its layout, hitboxes and listeners come from the last frame. So `.child(entity)` now does memoize, contrary to the section below, which was written on upstream GPUI. In exchange, a view has to be told when what it shows changed: state written without `update`/`notify` (interior mutability, a field changed through `read`), a `Global` written without notifying, and text that depends on the mouse position or modifiers read while building, all need `cx.notify()` (or `window.refresh()`) to be seen.
 
 ## 4. IDs and the lifetime of state
 
@@ -306,15 +310,15 @@ Zed's styling practices:
 
 `px(...)`, `rems(...)`, `Pixels` and `Hsla` make units explicit. Do not turn everything into unrelated `f32`s.
 
-### `Entity` is not React.memo
+### Caching: `.child(entity)` and `cached`
 
-A plain `.child(entity)` does not promise to cache the subtree.
+On upstream GPUI a plain `.child(entity)` did not promise to cache the subtree; on gpui-fast every view is retained, so it does (see above).
 
-`cached(StyleRefinement)` reuses a view's subtree until it is notified or the cache conditions change, but it needs a definite size: the size comes from the style, not from measuring content. Do not apply `cached` blindly to an auto-height Markdown message. Start with virtualization, background work and targeted updates; then profile and choose cache boundaries. [cached contract][cached].
+`cached(StyleRefinement)` survives as a stronger boundary: it reuses a view's subtree until it is notified or the cache conditions change, but it needs a definite size — the size comes from the style, not from measuring content. Do not apply `cached` blindly to an auto-height Markdown message. Start with virtualization, background work and targeted updates; then profile and choose cache boundaries. [cached contract][cached].
 
 ### Animations: measured in this app
 
-In GPUI 0.2.2, `with_animation` requests a frame on every display refresh (120 Hz on ProMotion), and `notify` marks the view and all its ancestors dirty. A single spinner made the whole window re-render every frame and cost 25-33% of a core, in release builds too.
+Measured on GPUI 0.2.2: `with_animation` requests a frame on every display refresh (120 Hz on ProMotion), and `notify` marks the view and all its ancestors dirty. A single spinner made the whole window re-render every frame and cost 25-33% of a core, in release builds too. gpui-fast draws unchanged views from the last frame, so that figure no longer describes this app; the workaround below stays because it also gives spinners a fixed phase and respects reduced motion, but re-measure before quoting a cost.
 
 What we do instead (`src/ui/animation.rs`):
 

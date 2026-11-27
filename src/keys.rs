@@ -8,6 +8,27 @@ const LINUX_OVERRIDES: &[(&str, &str, &str, &str)] = &[
     ("cmd-shift-c", "ctrl-alt-c", "⌘⇧C", "Ctrl+Alt+C"),
 ];
 
+/// A [`gpui::KeyBinding`] for a shortcut written the macOS way.
+///
+/// The keystroke is built at runtime (see [`binding`]), so it goes through
+/// `load`, which parses it with the host's OS.
+pub fn key_binding<A: gpui::Action>(
+    keys: &str,
+    action: A,
+    context: Option<&str>,
+    cx: &gpui::App,
+) -> gpui::KeyBinding {
+    let source = binding(keys);
+    let predicate = context.map(|context| {
+        std::rc::Rc::new(
+            gpui::KeyBindingContextPredicate::parse(context)
+                .unwrap_or_else(|error| panic!("invalid key context {context:?}: {error}")),
+        )
+    });
+    gpui::KeyBinding::load(&source, Box::new(action), predicate, false, None, cx)
+        .unwrap_or_else(|error| panic!("invalid keybinding {source:?}: {error:?}"))
+}
+
 /// A key binding: `cmd-shift-t` on macOS, `ctrl-shift-t` elsewhere.
 pub fn binding(keys: &str) -> String {
     if cfg!(target_os = "macos") {

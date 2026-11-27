@@ -49,7 +49,7 @@ pub fn list_sessions(workspace: &Path, limit: usize) -> Vec<SessionSummary> {
             }
         }
     }
-    candidates.sort_by(|left, right| right.1.cmp(&left.1));
+    candidates.sort_by_key(|candidate| std::cmp::Reverse(candidate.1));
 
     candidates
         .into_iter()

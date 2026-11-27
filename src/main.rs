@@ -32,8 +32,8 @@ use std::path::PathBuf;
 use futures::StreamExt;
 
 use gpui::{
-    App, Application, Bounds, Focusable, KeyBinding, Menu, MenuItem, OsAction, SystemMenuType,
-    TitlebarOptions, WindowBounds, WindowOptions, actions, point, prelude::*, px, size,
+    App, Bounds, Focusable, KeyBinding, Menu, MenuItem, OsAction, SystemMenuType, TitlebarOptions,
+    WindowBounds, WindowOptions, actions, point, prelude::*, px, size,
 };
 
 use crate::hub::HubView;
@@ -99,7 +99,7 @@ fn main() {
     if let Some(link) = &initial_link {
         url_sender.unbounded_send(vec![link.clone()]).ok();
     }
-    let app = Application::new().with_assets(Assets);
+    let app = gpui_platform::application().with_assets(Assets);
     app.on_open_urls(move |urls| {
         url_sender.unbounded_send(urls).ok();
     });
@@ -109,7 +109,7 @@ fn main() {
         chat::bind_keys(cx);
         file_tree::bind_keys(cx);
         hub::bind_keys(cx);
-        cx.bind_keys([KeyBinding::new(&crate::keys::binding("cmd-q"), Quit, None)]);
+        cx.bind_keys([crate::keys::key_binding("cmd-q", Quit, None, cx)]);
         #[cfg(target_os = "macos")]
         cx.bind_keys([
             KeyBinding::new("cmd-h", Hide, None),
@@ -128,7 +128,7 @@ fn main() {
             updater::AutoUpdater::global(cx).update(cx, |updater, cx| updater.check(true, cx));
         });
         cx.set_menus(app_menus());
-        cx.on_window_closed(|cx| {
+        cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();
             }
@@ -169,7 +169,7 @@ fn main() {
         #[cfg(not(all(debug_assertions, target_os = "macos")))]
         let activate = true;
         let focused = window.update(cx, |view, window, cx| {
-            window.focus(&view.focus_handle(cx));
+            window.focus(&view.focus_handle(cx), cx);
             if activate {
                 cx.activate(true);
             }
@@ -192,7 +192,7 @@ fn main() {
                 if opened.is_err() {
                     break;
                 }
-                cx.update(|cx| cx.activate(true)).ok();
+                cx.update(|cx| cx.activate(true));
             }
         })
         .detach();
@@ -220,6 +220,7 @@ fn app_menus() -> Vec<Menu> {
     use crate::text_input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
     vec![
         Menu {
+            disabled: false,
             name: "Pi GPUI".into(),
             items: vec![
                 MenuItem::action("About Pi GPUI", About),
@@ -237,6 +238,7 @@ fn app_menus() -> Vec<Menu> {
             ],
         },
         Menu {
+            disabled: false,
             name: "File".into(),
             items: vec![
                 MenuItem::action("New Session", hub::NewChat),
@@ -248,6 +250,7 @@ fn app_menus() -> Vec<Menu> {
             ],
         },
         Menu {
+            disabled: false,
             name: "Edit".into(),
             items: vec![
                 MenuItem::os_action("Undo", Undo, OsAction::Undo),
@@ -260,6 +263,7 @@ fn app_menus() -> Vec<Menu> {
             ],
         },
         Menu {
+            disabled: false,
             name: "View".into(),
             items: vec![
                 MenuItem::action("Left Panel", hub::ToggleLeftDock),
@@ -275,6 +279,7 @@ fn app_menus() -> Vec<Menu> {
             ],
         },
         Menu {
+            disabled: false,
             name: "Window".into(),
             items: vec![
                 MenuItem::action("Minimize", hub::Minimize),

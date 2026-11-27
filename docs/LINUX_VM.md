@@ -7,7 +7,7 @@ A local VM for building and testing the Linux port with the full UI.
 - The VM display opens as a window on the Mac.
 - This repo is mounted read-write at `/home/pi-gpu-ui`. Edit on the Mac, build in the VM.
 - Builds go to `~/target` in the VM (`CARGO_TARGET_DIR`), separate from the macOS `target/`.
-- Installed: Rust 1.90.0, GPUI build deps, Mesa (Vulkan via llvmpipe, software), xdotool, wmctrl, ImageMagick, ffmpeg, Weston, Xvfb, Node 22 (nvm), pi 1.5.2.
+- Installed: Rust 1.90.0 (the build fetches the pinned 1.98.1), GPUI build deps, Mesa (Vulkan via llvmpipe, software), xdotool, wmctrl, ImageMagick, ffmpeg, Weston, Xvfb, Node 22 (nvm), pi 1.5.2.
 - User password in the VM: `pi` (sudo is passwordless).
 
 ## Driving it

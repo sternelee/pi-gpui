@@ -7,9 +7,9 @@ license = "MIT"
 publish = false
 
 [dependencies]
-# runtime_shaders: compile Metal shaders at startup instead of requiring the
-# separately downloaded Metal Toolchain (`xcrun metal`) at build time.
-gpui = { version = "=0.2.2", features = ["runtime_shaders"] }
+# gpui-fast is Zed's GPUI with retained-mode rendering and scroll layer caching.
+# It ships under its own name and is aliased to the `gpui` our code imports.
+gpui = { package = "gpui-fast", version = "0.1.19" }
 futures = "0.3"
 serde_json = "1"
 unicode-segmentation = "1"
@@ -27,9 +27,17 @@ libc = "0.2"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+# Builds the windowed `Application`; gpui-fast keeps the platform backends in
+# crates of their own. `font-kit` finds the system's fonts (without it no text
+# is drawn), and `runtime_shaders` compiles the Metal shaders at startup, so the
+# Metal Toolchain (`xcrun metal`) is not needed at build time.
+gpui_platform = { package = "gpui-fast-platform", version = "0.1.19", features = ["font-kit", "runtime_shaders"] }
 objc = "0.2"
 # Already comes with gpui; Objective-C blocks for the folder picker's completion handler.
 block = "0.1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gpui_platform = { package = "gpui-fast-platform", version = "0.1.19", features = ["wayland", "x11"] }
 
 [profile.dev]
 # GPUI is slow in unoptimized builds; optimize dependencies, keep our code debuggable.

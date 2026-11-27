@@ -93,6 +93,7 @@ pub fn decorate(content: impl IntoElement, window: &mut Window, cx: &mut App) ->
                             a: 0.35,
                         },
                         offset: point(px(0.), px(1.)),
+                        inset: false,
                         blur_radius: SHADOW / 2.,
                         spread_radius: px(0.),
                     }])

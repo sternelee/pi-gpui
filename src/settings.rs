@@ -258,9 +258,8 @@ pub fn init(cx: &mut App) {
     let watch = cx.spawn(async move |cx| {
         loop {
             cx.background_executor().timer(POLL_INTERVAL).await;
-            if cx.update(reload_if_changed).is_err() {
-                return;
-            }
+            // The task dies with the app, so there is nothing to check here.
+            cx.update(reload_if_changed);
         }
     });
     cx.set_global(SettingsFile {
