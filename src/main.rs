@@ -72,6 +72,7 @@ fn main() {
             eprintln!("pi-gpui: built without the octet backend (--features octet)");
             std::process::exit(2);
         }
+        #[cfg(feature = "octet")]
         return;
     }
     // One octet turn without the window: the backend's own check while it is
@@ -89,6 +90,7 @@ fn main() {
             eprintln!("pi-gpui: built without the octet backend (--features octet)");
             std::process::exit(2);
         }
+        #[cfg(feature = "octet")]
         return;
     }
     // Usage: pi-gpui [workspace | pi-gpui://link]. A workspace is added to

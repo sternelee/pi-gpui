@@ -192,9 +192,19 @@ struct ModelPicker {
 
 enum Connection {
     Ready(JsonlProcess),
+    /// octet's agent in this process (docs/OCTET_BACKEND.md).
+    #[cfg_attr(not(feature = "octet"), allow(dead_code))]
+    Octet(OctetHandle),
     Failed(String),
     Exited(String),
 }
+
+#[cfg(feature = "octet")]
+type OctetHandle = crate::octet::session::SessionHandle;
+/// Without the feature the variant exists so the matches stay readable, but
+/// nothing can construct it.
+#[cfg(not(feature = "octet"))]
+type OctetHandle = std::convert::Infallible;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ChatStatus {
@@ -265,6 +275,22 @@ enum Tone {
     Warning,
     Error,
 }
+
+/// Whether this session runs on octet instead of pi.
+fn octet_backend() -> bool {
+    #[cfg(feature = "octet")]
+    {
+        crate::octet::enabled()
+    }
+    #[cfg(not(feature = "octet"))]
+    {
+        false
+    }
+}
+
+#[cfg(feature = "octet")]
+const OCTET_SYSTEM: &str =
+    "You are octet, a coding agent working in the user's project. Answer concisely.";
 
 /// Rows are append-only. Indices therefore stay stable, which keeps
 /// `ListState::splice` bookkeeping trivial.
@@ -811,6 +837,16 @@ impl ChatView {
     }
 
     /// True from the moment a prompt is sent, so the sidebar reacts immediately.
+    /// Whether a backend is up: pi's process or an octet session.
+    fn connected(&self) -> bool {
+        match &self.connection {
+            Connection::Ready(_) => true,
+            #[cfg(feature = "octet")]
+            Connection::Octet(_) => true,
+            _ => false,
+        }
+    }
+
     pub fn is_running(&self) -> bool {
         self.running || self.pending_prompt
     }
@@ -868,6 +904,11 @@ impl ChatView {
         // Replacing the task drops the previous pump before a new process starts.
         self._events_task = Task::ready(());
         self.running = false;
+        #[cfg(feature = "octet")]
+        if crate::octet::enabled() {
+            self.start_octet(cx);
+            return;
+        }
         let extensions = self.plugins.read(cx).pi_extensions().to_vec();
         let spawned = pi::spawn_pi(
             &self.installation,
@@ -915,6 +956,89 @@ impl ChatView {
         cx.notify();
     }
 
+    /// Starts octet's agent for this session, in this process.
+    #[cfg(feature = "octet")]
+    fn start_octet(&mut self, cx: &mut Context<Self>) {
+        let route = match crate::octet::model_from_env() {
+            Ok(route) => route,
+            Err(error) => {
+                self.connection = Connection::Failed(error);
+                cx.emit(ChatEvent::Changed);
+                cx.notify();
+                return;
+            }
+        };
+        let session_file = self
+            .session_file
+            .clone()
+            .unwrap_or_else(|| crate::octet::new_session_file(&self.workspace));
+        self.session_file = Some(session_file.clone());
+        let (handle, mut events) =
+            crate::octet::session::start(crate::octet::session::SessionConfig {
+                workspace: self.workspace.clone(),
+                session_file,
+                system: OCTET_SYSTEM.to_string(),
+                model: route,
+            });
+        self.connection = Connection::Octet(handle);
+        self._events_task = cx.spawn(async move |this, cx| {
+            let mut bridge = crate::octet::bridge::Bridge::default();
+            while let Some(event) = events.next().await {
+                let records = bridge.records(&event);
+                if records.is_empty() {
+                    continue;
+                }
+                let batch = records.into_iter().map(JsonlMessage::Record).collect();
+                if this
+                    .update(cx, |this, cx| this.apply_batch(batch, cx))
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        });
+        cx.emit(ChatEvent::Changed);
+        cx.notify();
+    }
+
+    /// Sends a prompt to the octet session.
+    #[cfg(feature = "octet")]
+    fn prompt_octet(
+        &mut self,
+        handle: crate::octet::session::SessionHandle,
+        message: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if self.running || self.pending_prompt {
+            self.push_notice(
+                Tone::Warning,
+                "Steering is not wired to the octet backend yet; wait for this run.".into(),
+            );
+            cx.notify();
+            return;
+        }
+        match handle.prompt(message) {
+            Ok(()) => {
+                self.rows.push(Row::User {
+                    at: Some(now_ms()),
+                    text: SharedString::from(message.to_string()),
+                    steering: false,
+                    images: attachments::image_paths_in(message)
+                        .into_iter()
+                        .map(Picture::File)
+                        .collect(),
+                });
+                self.running = true;
+                self.pending_prompt = false;
+                self.composer.update(cx, |composer, cx| composer.clear(cx));
+                self.list_state.reset(self.rows.len());
+                cx.emit(ChatEvent::Changed);
+            }
+            Err(error) => self.push_notice(Tone::Error, error),
+        }
+        cx.notify();
+    }
+
     /// Sends a command with a fresh request id and returns the id.
     fn send(&mut self, mut command: Value) -> Result<String, String> {
         let Connection::Ready(process) = &self.connection else {
@@ -942,7 +1066,7 @@ impl ChatView {
         // Chips for pasted files and images become their paths here.
         let text = self.composer.read(cx).submit_text();
         let message = text.trim();
-        if message.is_empty() || !matches!(self.connection, Connection::Ready(_)) {
+        if message.is_empty() || !self.connected() {
             return;
         }
         if self.compacting || self.navigating.is_some() {
@@ -958,6 +1082,11 @@ impl ChatView {
         }
 
         let steering = self.running;
+        #[cfg(feature = "octet")]
+        if let Connection::Octet(handle) = &self.connection {
+            self.prompt_octet(handle.clone(), message, cx);
+            return;
+        }
         let mut command = json!({ "type": "prompt", "message": message });
         if steering {
             command["streamingBehavior"] = json!("steer");
@@ -1000,6 +1129,14 @@ impl ChatView {
 
     fn request_abort(&mut self, cx: &mut Context<Self>) {
         if !self.running && !self.compacting {
+            return;
+        }
+        #[cfg(feature = "octet")]
+        if let Connection::Octet(handle) = &self.connection {
+            if let Err(error) = handle.cancel() {
+                self.push_notice(Tone::Error, error);
+                cx.notify();
+            }
             return;
         }
         if let Err(error) = self.send(json!({ "type": "abort" })) {
@@ -1067,6 +1204,16 @@ impl ChatView {
         let record_type = record["type"].as_str().unwrap_or_default();
         match record_type {
             "response" => self.apply_response(record, cx),
+            // The octet bridge has no pi record for these two.
+            "octet_notice" => {
+                let name = record["name"].as_str().unwrap_or("tool");
+                let code = record["code"].as_str().unwrap_or("denied");
+                self.push_notice(Tone::Warning, format!("{name} needs approval ({code})."));
+            }
+            "octet_error" => {
+                let message = record["message"].as_str().unwrap_or("octet failed");
+                self.push_notice(Tone::Error, message.to_string());
+            }
             "agent_start" => {
                 self.running = true;
                 self.pending_prompt = false;
@@ -1459,7 +1606,7 @@ impl ChatView {
 
     /// Refreshes the numbers behind the context ring (silently).
     fn request_stats(&mut self) {
-        if matches!(self.connection, Connection::Ready(_)) {
+        if self.connected() {
             let _ = self.send(json!({ "type": "get_session_stats" }));
         }
     }
@@ -1632,7 +1779,7 @@ impl ChatView {
     }
 
     fn can_compact(&self) -> bool {
-        matches!(self.connection, Connection::Ready(_))
+        self.connected()
             && !self.compacting
             && !self.is_running()
             && !self.loading_history
@@ -1743,7 +1890,7 @@ impl ChatView {
     }
 
     fn open_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !matches!(self.connection, Connection::Ready(_)) || self.tree.is_some() {
+        if !self.connected() || self.tree.is_some() {
             return;
         }
         let focus = cx.focus_handle();
@@ -1912,7 +2059,7 @@ impl ChatView {
 
     /// Forks are possible only while pi is idle and the transcript is final.
     fn can_fork(&self) -> bool {
-        matches!(self.connection, Connection::Ready(_))
+        self.connected()
             && !self.is_running()
             && !self.loading_history
             && self.forking.is_none()
@@ -2078,7 +2225,7 @@ impl ChatView {
         if self
             .picker_closed_at
             .is_some_and(|closed| closed.elapsed() < PICKER_REOPEN_GUARD)
-            || !matches!(self.connection, Connection::Ready(_))
+            || !self.connected()
         {
             return;
         }
@@ -2373,6 +2520,12 @@ impl ChatView {
                 ChatStatus::Busy
             }
             Connection::Ready(_) => ChatStatus::Ready,
+            #[cfg(feature = "octet")]
+            Connection::Octet(_) if self.running || self.pending_prompt => ChatStatus::Busy,
+            #[cfg(feature = "octet")]
+            Connection::Octet(_) => ChatStatus::Ready,
+            #[cfg(not(feature = "octet"))]
+            Connection::Octet(never) => match *never {},
         }
     }
 
@@ -2380,6 +2533,10 @@ impl ChatView {
         let message = match &self.connection {
             Connection::Failed(message) | Connection::Exited(message) => message.clone(),
             Connection::Ready(_) => return None,
+            #[cfg(feature = "octet")]
+            Connection::Octet(_) => return None,
+            #[cfg(not(feature = "octet"))]
+            Connection::Octet(never) => match *never {},
         };
         let colors = cx.theme().colors.clone();
         Some(
@@ -3182,7 +3339,7 @@ impl ChatView {
 
     fn render_composer(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.theme().colors.clone();
-        let ready = matches!(self.connection, Connection::Ready(_));
+        let ready = self.connected();
         let composer_focus = self.composer.read(cx).focus_handle(cx);
         let focused = composer_focus.is_focused(window);
         let slash_matches = self.slash_matches(cx);
@@ -3385,12 +3542,12 @@ impl Render for ChatView {
         let colors = cx.theme().colors.clone();
         let body = if self.rows.is_empty() {
             let content = match &self.connection {
-                Connection::Ready(_) if self.loading_history => v_flex()
+                Connection::Ready(_) | Connection::Octet(_) if self.loading_history => v_flex()
                     .items_center()
                     .gap(px(10.))
                     .child(Spinner::new().size(IconSize::Large).color(Color::Muted))
                     .child(LoadingLabel::new("Loading session history…")),
-                Connection::Ready(_) => v_flex()
+                Connection::Ready(_) | Connection::Octet(_) => v_flex()
                     .items_center()
                     .gap(px(8.))
                     .child(
@@ -3400,9 +3557,13 @@ impl Render for ChatView {
                     )
                     .child(Label::new("Ready").color(Color::Muted))
                     .child(
-                        Label::new("Describe a task below. Enter sends it to pi.")
-                            .size(LabelSize::Small)
-                            .color(Color::Placeholder),
+                        Label::new(if octet_backend() {
+                            "Describe a task below. Enter sends it to octet."
+                        } else {
+                            "Describe a task below. Enter sends it to pi."
+                        })
+                        .size(LabelSize::Small)
+                        .color(Color::Placeholder),
                     ),
                 Connection::Failed(_) | Connection::Exited(_) => v_flex(),
             };

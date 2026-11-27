@@ -132,10 +132,27 @@ Each stage leaves `main`-quality code; the pi backend stays until stage 5.
    # OCTET_CONTEXT_WINDOW, OCTET_MAX_OUTPUT, OCTET_SESSION_FILE
    ```
 
-   Still missing here: the GPUI side. The GUI keeps starting pi until stage 2
-   attaches a `ChatView` to `OctetBackend::start_turn`. The policy is already
-   `Controlled`, so a turn that wants to mutate files or run a shell prints
-   `tool denied: bash (ApprovalDenied)` until the approval card exists.
+   The policy is already `Controlled`, so a turn that wants to mutate files or
+   run a shell is refused until the approval card exists.
+2. **Transcript** (in progress): with `PI_GPUI_BACKEND=octet` the app runs on
+   octet instead of pi — `OCTET_BASE_URL` (ending with `/`), `OCTET_MODEL`,
+   `OCTET_API_KEY`, `OCTET_SESSION_DIR`, `OCTET_SESSION_FILE`. Sessions start
+   without pi at all (no install check). Text, markdown, tool rows and cancel
+   work:
+
+   ```console
+   PI_GPUI_BACKEND=octet OCTET_BASE_URL=http://127.0.0.1:8000/v1/ \
+     OCTET_MODEL=my-model cargo run --features octet
+   ```
+
+   `src/octet/session.rs` owns the agent and its turn loop; `src/octet/bridge.rs`
+   feeds `AgentEvent`s to the existing `apply_batch` path as pi-shaped records,
+   so the row model, list bookkeeping, markdown and tool rows stay in one
+   place. That shim is deliberately temporary: when the rows are fed directly
+   the bridge goes away. Not wired yet: steering (a prompt during a run is
+   refused with a notice), approvals, the model label and context ring, the
+   session tree and search, and anything that talks to pi's RPC (compaction,
+   model switching, usage).
 2. **Transcript**: map `AgentEvent` to the existing rows (text, reasoning, tools,
    errors, usage), including cancellation and steering.
 3. **Sessions**: own the store (list, open, resume, rename, delete, tree, search),

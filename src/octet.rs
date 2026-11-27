@@ -1,25 +1,22 @@
-//! The octet backend, in progress: octet's agent loop linked into this process
-//! instead of pi spoken to over RPC. See docs/OCTET_BACKEND.md.
+//! The octet backend: octet's agent loop linked into this process instead of pi
+//! spoken to over RPC. See docs/OCTET_BACKEND.md.
 //!
-//! GPUI keeps the main thread; octet runs on its own tokio runtime, and turns
-//! reach the UI as [`OctetEvent`]s over a bounded channel, the same shape as
-//! pi's [`crate::jsonl::JsonlMessage`] stream.
+//! GPUI keeps the main thread; octet runs on a runtime of its own, and a
+//! session's turn reaches the UI as [`OctetEvent`]s over a channel, the shape
+//! pi's [`crate::jsonl::JsonlMessage`] stream had.
 
+pub mod bridge;
+pub mod session;
 pub mod sessions;
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use futures::StreamExt as _;
-use futures::channel::mpsc;
-use octet_agent::{
-    Agent, AgentConfig, AgentEvent, CoreTools, EffectBroker, EffectPolicy, ExtensionHost,
-    FinishReason, OutputChannel, SandboxConfig, Session,
-};
 use octet_ai::{
-    AiClient, Auth, Capabilities, Endpoint, EndpointId, ModalitySet, Model, ModelId, ModelLimits,
-    ModelSpec, Protocol, ReasoningConfig,
+    Auth, Capabilities, Endpoint, EndpointId, ModalitySet, Model, ModelId, ModelLimits, ModelSpec,
+    Protocol,
 };
 
 /// Visibility of an output delta.
@@ -29,18 +26,50 @@ pub enum Channel {
     Reasoning,
 }
 
-/// What a turn tells the UI.
+/// What a session tells the UI.
 #[derive(Debug)]
 pub enum OctetEvent {
     Delta {
         channel: Channel,
         text: String,
     },
-    /// A tool the agent wanted to run was refused by the effect policy: the
-    /// transcript shows this until the approval card exists (stage 4).
-    Denied(String),
-    Finished,
+    ToolStarted {
+        id: String,
+        name: String,
+        args: serde_json::Value,
+    },
+    ToolFinished {
+        id: String,
+        text: String,
+        is_error: bool,
+        duration_ms: u64,
+    },
+    /// A tool the agent wanted to run was refused by the effect policy; the
+    /// approval card that turns these into grants is not built yet.
+    Denied {
+        name: String,
+        code: String,
+    },
+    /// The turn ended. `aborted` when the user stopped it.
+    Settled {
+        aborted: bool,
+    },
     Failed(String),
+}
+
+/// The octet release this build embeds; keep it in step with the Cargo.toml tag.
+pub const VERSION: &str = "0.10.7";
+
+/// One octet runtime for the process: sessions and the debug entry share it.
+pub fn runtime() -> &'static tokio::runtime::Runtime {
+    static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+    RUNTIME.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("octet's runtime")
+    })
 }
 
 /// Where the turn talks to the model. Stage 1 takes an OpenAI-compatible
@@ -55,51 +84,41 @@ pub struct ModelRoute {
     pub max_output_tokens: u64,
 }
 
-/// One turn to run.
-#[derive(Clone, Debug)]
-pub struct TurnRequest {
-    pub workspace: PathBuf,
-    pub session_file: PathBuf,
-    pub system: String,
-    pub prompt: String,
-    pub model: ModelRoute,
+/// The route the app runs on, from the environment while the backend is ported:
+/// `OCTET_BASE_URL` (ending with `/`), `OCTET_MODEL`, `OCTET_API_KEY`,
+/// `OCTET_CONTEXT_WINDOW`, `OCTET_MAX_OUTPUT`.
+pub fn model_from_env() -> Result<ModelRoute, String> {
+    let base_url = std::env::var("OCTET_BASE_URL")
+        .map_err(|_| "set OCTET_BASE_URL, for example http://127.0.0.1:8000/v1/".to_string())?;
+    let api_name = std::env::var("OCTET_MODEL")
+        .map_err(|_| "set OCTET_MODEL to the provider's model name".to_string())?;
+    let number = |name: &str, fallback: u64| {
+        std::env::var(name)
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(fallback)
+    };
+    Ok(ModelRoute {
+        base_url,
+        display_name: api_name.clone(),
+        api_name,
+        api_key: std::env::var("OCTET_API_KEY").unwrap_or_else(|_| "none".to_string()),
+        context_window: number("OCTET_CONTEXT_WINDOW", 128_000),
+        max_output_tokens: number("OCTET_MAX_OUTPUT", 8192),
+    })
 }
 
-/// octet's runtime and the agent it runs turns on.
-pub struct OctetBackend {
-    runtime: tokio::runtime::Runtime,
+/// Whether the app should run on octet instead of pi: `PI_GPUI_BACKEND=octet`.
+pub fn enabled() -> bool {
+    matches!(
+        std::env::var("PI_GPUI_BACKEND").as_deref(),
+        Ok("octet") | Ok("OCTET")
+    )
 }
 
-impl OctetBackend {
-    pub fn new() -> std::io::Result<Self> {
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()?;
-        Ok(Self { runtime })
-    }
-
-    /// Runs `request` to completion on the octet runtime, reporting each event
-    /// as it arrives. Dropping the receiver does not stop the turn.
-    pub fn start_turn(&self, request: TurnRequest) -> mpsc::Receiver<OctetEvent> {
-        let (mut sender, receiver) = mpsc::channel(EVENT_QUEUE_CAPACITY);
-        self.runtime.spawn(async move {
-            let mut report = |event: OctetEvent| sender.try_send(event).is_ok();
-            if let Err(error) = run_turn(request, &mut report).await {
-                report(OctetEvent::Failed(error));
-            }
-        });
-        receiver
-    }
-}
-
-/// Capacity of the turn → UI queue. octet itself buffers provider deltas, so a
-/// slow frame drops progress messages rather than growing without bound.
-const EVENT_QUEUE_CAPACITY: usize = 1024;
-
-fn build_model(route: &ModelRoute) -> Model {
+pub(crate) fn build_model(route: &ModelRoute) -> Model {
     Model {
-        spec: Arc::new(ModelSpec {
+        spec: std::sync::Arc::new(ModelSpec {
             id: ModelId(route.api_name.clone()),
             endpoint: EndpointId("pi-gpui".to_string()),
             api_name: route.api_name.clone(),
@@ -126,8 +145,9 @@ fn build_model(route: &ModelRoute) -> Model {
             preset: Default::default(),
             context_window_options: None,
         }),
-        endpoint: Arc::new(Endpoint {
+        endpoint: std::sync::Arc::new(Endpoint {
             id: EndpointId("pi-gpui".to_string()),
+            // octet requires a trailing slash on the base URL.
             base_url: url::Url::parse(&route.base_url).expect("a base URL ending with a slash"),
             auth: Auth::bearer(route.api_key.clone()),
             default_headers: http::HeaderMap::new(),
@@ -138,136 +158,42 @@ fn build_model(route: &ModelRoute) -> Model {
     }
 }
 
-async fn run_turn(
-    request: TurnRequest,
-    report: &mut impl FnMut(OctetEvent) -> bool,
-) -> Result<(), String> {
-    if let Some(parent) = request.session_file.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|error| format!("{}: {error}", parent.display()))?;
+/// A session for `workspace`, stored where octet keeps its sessions unless
+/// `OCTET_SESSION_FILE` names a file.
+pub fn new_session_file(workspace: &std::path::Path) -> PathBuf {
+    if let Some(file) = std::env::var_os("OCTET_SESSION_FILE") {
+        return PathBuf::from(file);
     }
-    let session = Session::create(&request.session_file)
-        .map_err(|error| format!("could not open {}: {error}", request.session_file.display()))?;
-    let mut extensions = ExtensionHost::new();
-    extensions.load(&CoreTools);
-    let mut sandbox = SandboxConfig::new(&request.workspace);
-    sandbox.allow_edit = true;
-    sandbox.allow_write = true;
-    sandbox.allow_shell = true;
-    sandbox.allow_process = true;
-    let mut agent = Agent::new(AgentConfig {
-        client: AiClient::new(),
-        model: build_model(&request.model),
-        session,
-        system: request.system,
-        sandbox,
-        // The approval card that turns these into grants is stage 4; until it
-        // exists, mutations and shell calls are refused instead of allowed.
-        effect_broker: EffectBroker::new(EffectPolicy::Controlled),
-        extensions,
-        max_turns: None,
-        reasoning: ReasoningConfig::Off,
-        reasoning_mode: octet_ai::ReasoningMode::Standard,
-        cache_retention: octet_ai::CacheRetention::Short,
-        session_id: None,
-    })
-    .map_err(|error| format!("could not start the agent: {error}"))?;
-
-    let mut run = agent
-        .prompt(request.prompt)
-        .await
-        .map_err(|error| format!("could not start the turn: {error}"))?;
-    while let Some(event) = run.next().await {
-        match event {
-            AgentEvent::OutputDelta { channel, text } => {
-                let channel = match channel {
-                    OutputChannel::Text => Channel::Text,
-                    OutputChannel::Reasoning => Channel::Reasoning,
-                };
-                report(OctetEvent::Delta { channel, text });
-            }
-            AgentEvent::ToolPolicyDecision { name, decision, .. } if !decision.allowed => {
-                let code = decision
-                    .denial_code
-                    .map(|code| format!(" ({code:?})"))
-                    .unwrap_or_default();
-                report(OctetEvent::Denied(format!("{name}{code}")));
-            }
-            AgentEvent::RunFinished { reason, .. } => {
-                return match reason {
-                    FinishReason::Failed(error) => Err(format!("the turn failed: {error}")),
-                    FinishReason::Completed | FinishReason::Aborted | FinishReason::MaxTurns => {
-                        report(OctetEvent::Finished);
-                        Ok(())
-                    }
-                };
-            }
-            _ => {}
-        }
-    }
-    report(OctetEvent::Finished);
-    Ok(())
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|age| age.as_millis())
+        .unwrap_or_default();
+    sessions::workspace_dir(workspace).join(format!("{millis}-gui.jsonl"))
 }
 
 /// One turn printed to the terminal: `cargo run --features octet -- --octet-turn "hi"`.
-///
-/// Reads its route from the environment so the check needs no settings file:
-/// `OCTET_BASE_URL` (ending with `/`), `OCTET_MODEL`, `OCTET_API_KEY`,
-/// `OCTET_CONTEXT_WINDOW`, `OCTET_MAX_OUTPUT`, `OCTET_SESSION_FILE`.
 pub fn debug_turn(prompt: String) {
     use std::io::Write as _;
 
-    let base_url = std::env::var("OCTET_BASE_URL").unwrap_or_else(|_| {
-        eprintln!("pi-gpui: set OCTET_BASE_URL, for example http://127.0.0.1:8000/v1/");
+    let route = model_from_env().unwrap_or_else(|error| {
+        eprintln!("pi-gpui: {error}");
         std::process::exit(2);
     });
-    let api_name = std::env::var("OCTET_MODEL").unwrap_or_else(|_| {
-        eprintln!("pi-gpui: set OCTET_MODEL to the provider's model name");
-        std::process::exit(2);
-    });
-    let number = |name: &str, fallback: u64| {
-        std::env::var(name)
-            .ok()
-            .and_then(|value| value.parse().ok())
-            .unwrap_or(fallback)
-    };
-    let route = ModelRoute {
-        base_url,
-        api_name: api_name.clone(),
-        display_name: api_name,
-        api_key: std::env::var("OCTET_API_KEY").unwrap_or_else(|_| "none".to_string()),
-        context_window: number("OCTET_CONTEXT_WINDOW", 128_000),
-        max_output_tokens: number("OCTET_MAX_OUTPUT", 8192),
-    };
     let workspace = std::env::current_dir()
         .unwrap_or_else(|_| PathBuf::from("."))
         .canonicalize()
         .unwrap_or_else(|_| PathBuf::from("."));
-    // Default into octet's own store, where `--octet-sessions` and the sidebar
-    // look, with the timestamped name octet gives new sessions.
-    let session_file = std::env::var("OCTET_SESSION_FILE")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| {
-            let millis = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|age| age.as_millis())
-                .unwrap_or_default();
-            sessions::workspace_dir(&workspace).join(format!("{millis}-octet-turn.jsonl"))
-        });
-    let backend = match OctetBackend::new() {
-        Ok(backend) => backend,
-        Err(error) => {
-            eprintln!("pi-gpui: could not start octet's runtime: {error}");
-            std::process::exit(1);
-        }
-    };
-    let mut events = backend.start_turn(TurnRequest {
+    let session_file = new_session_file(&workspace);
+    let (handle, mut events) = session::start(session::SessionConfig {
         workspace,
         session_file: session_file.clone(),
         system: "You are octet, a coding agent working in the user's project.".to_string(),
-        prompt,
         model: route,
     });
+    if let Err(error) = handle.prompt(prompt) {
+        eprintln!("pi-gpui: {error}");
+        std::process::exit(1);
+    }
     let mut failed = false;
     while let Some(event) = futures::executor::block_on(events.next()) {
         match event {
@@ -282,13 +208,19 @@ pub fn debug_turn(prompt: String) {
                 channel: Channel::Reasoning,
                 text,
             } => eprint!("{text}"),
-            OctetEvent::Denied(tool) => eprintln!("pi-gpui: tool denied: {tool}"),
-            OctetEvent::Finished => break,
+            OctetEvent::Denied { name, code } => {
+                eprintln!("pi-gpui: tool denied: {name} ({code})")
+            }
             OctetEvent::Failed(error) => {
                 eprintln!("\npi-gpui: {error}");
                 failed = true;
-                break;
             }
+            OctetEvent::Settled { .. } => break,
+            OctetEvent::ToolStarted { name, .. } => eprintln!("\npi-gpui: tool {name}"),
+            OctetEvent::ToolFinished { is_error, .. } if is_error => {
+                eprintln!("pi-gpui: tool failed")
+            }
+            OctetEvent::ToolFinished { .. } => {}
         }
     }
     println!("\npi-gpui: session {}", session_file.display());
@@ -298,11 +230,8 @@ pub fn debug_turn(prompt: String) {
 }
 
 /// Lists this workspace's octet sessions: `--octet-sessions [workspace]`.
-/// The sidebar will read the same [`sessions::list`].
 pub fn debug_sessions(workspace: PathBuf) {
-    let workspace = workspace
-        .canonicalize()
-        .unwrap_or_else(|_| workspace.clone());
+    let workspace = workspace.canonicalize().unwrap_or(workspace);
     let directory = sessions::workspace_dir(&workspace);
     println!("workspace {}", workspace.display());
     println!("store     {}", directory.display());

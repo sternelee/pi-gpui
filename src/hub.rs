@@ -134,6 +134,20 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys(numbered);
 }
 
+/// The "installation" the UI shows while the agent is octet: no binary to find,
+/// the version is the crate's.
+#[cfg(feature = "octet")]
+fn octet_backend_installation() -> Option<pi::Installation> {
+    crate::octet::enabled().then(|| pi::Installation {
+        executable: std::env::current_exe().unwrap_or_default(),
+        version: pi::Version::find_in(crate::octet::VERSION).unwrap_or(pi::Version {
+            major: 0,
+            minor: 0,
+            patch: 0,
+        }),
+    })
+}
+
 enum InstallationState {
     Checking,
     Ready(Installation),
@@ -637,6 +651,22 @@ impl HubView {
     /// Checks pi again (it may have been updated), then restarts each open
     /// session with it.
     fn restart_sessions(&mut self, cx: &mut Context<Self>) {
+        #[cfg(feature = "octet")]
+        if let Some(installation) = octet_backend_installation() {
+            let chats = self.open_chats();
+            for chat in &chats {
+                chat.update(cx, |chat, cx| chat.restart(installation.clone(), cx));
+            }
+            self.notice = Some((
+                match chats.len() {
+                    1 => "Reloaded 1 session.".to_string(),
+                    count => format!("Reloaded {count} sessions."),
+                },
+                Color::Default,
+            ));
+            cx.notify();
+            return;
+        }
         self.reloading_sessions = true;
         let check = cx.background_spawn(async { pi::check_installation() });
         self._reload_task = cx.spawn(async move |this, cx| {
@@ -735,6 +765,19 @@ impl HubView {
     }
 
     fn check_installation(&mut self, cx: &mut Context<Self>) {
+        // With octet there is nothing to find or version-gate: the agent is
+        // this binary.
+        #[cfg(feature = "octet")]
+        if let Some(installation) = octet_backend_installation() {
+            self.installation = InstallationState::Ready(installation);
+            match self.pending_open.take() {
+                Some((path, Some(session))) => self.open_session(&path, session, cx),
+                Some((path, None)) => self.start_chat(&path, None, cx),
+                None => {}
+            }
+            cx.notify();
+            return;
+        }
         self.installation = InstallationState::Checking;
         let check = cx.background_spawn(async { pi::check_installation() });
         // Sessions start once plugins are known, so pi gets their extensions.

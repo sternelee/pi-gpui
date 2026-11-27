@@ -1,0 +1,234 @@
+//! One long-lived octet session: the agent, its turn loop and cancellation.
+//!
+//! The UI holds a [`SessionHandle`] and reads [`OctetEvent`]s; the agent lives
+//! on octet's runtime and is only touched from there.
+
+use futures::StreamExt as _;
+use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
+use octet_agent::{
+    Agent, AgentConfig, AgentEvent, CoreTools, EffectBroker, EffectPolicy, ExtensionHost,
+    FinishReason, OutputChannel, SandboxConfig, Session,
+};
+
+use super::{Channel, ModelRoute, OctetEvent, build_model};
+
+/// What the UI asks the session to do.
+enum Command {
+    Prompt(String),
+    Cancel,
+}
+
+/// A handle to a running octet session. Cloning is cheap; dropping the last
+/// clone ends the session after its current turn.
+#[derive(Clone)]
+pub struct SessionHandle {
+    commands: UnboundedSender<Command>,
+}
+
+impl SessionHandle {
+    pub fn prompt(&self, text: impl Into<String>) -> Result<(), String> {
+        self.send(Command::Prompt(text.into()))
+    }
+
+    /// Stops the running turn. Dropping the run is octet's settle-on-drop path:
+    /// the session is paired and durably settled, as with an abort.
+    pub fn cancel(&self) -> Result<(), String> {
+        self.send(Command::Cancel)
+    }
+
+    fn send(&self, command: Command) -> Result<(), String> {
+        self.commands
+            .unbounded_send(command)
+            .map_err(|_| "octet is not connected".to_string())
+    }
+}
+
+/// Everything the session needs to start.
+pub struct SessionConfig {
+    pub workspace: std::path::PathBuf,
+    pub session_file: std::path::PathBuf,
+    pub system: String,
+    pub model: ModelRoute,
+}
+
+/// Starts a session on the current octet runtime and returns its handle with
+/// the event stream the UI reads.
+pub fn start(config: SessionConfig) -> (SessionHandle, UnboundedReceiver<OctetEvent>) {
+    let (command_sender, mut commands) = unbounded();
+    let (event_sender, events) = unbounded();
+    let runtime = super::runtime();
+    runtime.spawn(async move {
+        let mut events = event_sender;
+        let report = |events: &mut UnboundedSender<OctetEvent>, event: OctetEvent| {
+            let _ = events.unbounded_send(event);
+        };
+        let mut agent = match build_agent(&config) {
+            Ok(agent) => agent,
+            Err(error) => {
+                report(&mut events, OctetEvent::Failed(error));
+                return;
+            }
+        };
+        eprintln!(
+            "pi-gpui: started octet in {} ({})",
+            config.workspace.display(),
+            config.session_file.display()
+        );
+        while let Some(command) = commands.next().await {
+            let prompt = match command {
+                Command::Prompt(prompt) => prompt,
+                // Nothing is running: a cancel is a no-op.
+                Command::Cancel => continue,
+            };
+            let mut run = match agent.prompt(prompt).await {
+                Ok(run) => run,
+                Err(error) => {
+                    report(&mut events, OctetEvent::Failed(format!("{error}")));
+                    report(&mut events, OctetEvent::Settled { aborted: false });
+                    continue;
+                }
+            };
+            let mut aborted = false;
+            let reason = loop {
+                tokio::select! {
+                    event = run.next() => match event {
+                        None => break None,
+                        Some(event) => {
+                            if let AgentEvent::RunFinished { reason, .. } = &event {
+                                break Some(reason_kind(reason));
+                            }
+                            for event in translate(event) {
+                                report(&mut events, event);
+                            }
+                        }
+                    },
+                    command = commands.next() => match command {
+                        // Cancelling drops the run, which settles the session.
+                        Some(Command::Cancel) | None => {
+                            aborted = true;
+                            break None;
+                        }
+                        // A prompt while running is steering, which is not wired yet.
+                        Some(Command::Prompt(_)) => {}
+                    },
+                }
+            };
+            drop(run);
+            let aborted = aborted || matches!(reason, Some(Reason::Aborted | Reason::Failed));
+            let failed = matches!(reason, Some(Reason::Failed));
+            report(&mut events, OctetEvent::Settled { aborted });
+            if aborted && failed {
+                break;
+            }
+        }
+    });
+    (
+        SessionHandle {
+            commands: command_sender,
+        },
+        events,
+    )
+}
+
+enum Reason {
+    Completed,
+    Aborted,
+    Failed,
+}
+
+fn reason_kind(reason: &FinishReason) -> Reason {
+    match reason {
+        FinishReason::Completed | FinishReason::MaxTurns => Reason::Completed,
+        FinishReason::Aborted => Reason::Aborted,
+        FinishReason::Failed(_) => Reason::Failed,
+    }
+}
+
+fn build_agent(config: &SessionConfig) -> Result<Agent, String> {
+    if let Some(parent) = config.session_file.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| format!("{}: {error}", parent.display()))?;
+    }
+    let session = if config.session_file.exists() {
+        Session::open(&config.session_file)
+            .map_err(|error| format!("could not open {}: {error}", config.session_file.display()))?
+    } else {
+        Session::create(&config.session_file).map_err(|error| {
+            format!(
+                "could not create {}: {error}",
+                config.session_file.display()
+            )
+        })?
+    };
+    let mut extensions = ExtensionHost::new();
+    extensions.load(&CoreTools);
+    let mut sandbox = SandboxConfig::new(&config.workspace);
+    sandbox.allow_edit = true;
+    sandbox.allow_write = true;
+    sandbox.allow_shell = true;
+    sandbox.allow_process = true;
+    Agent::new(AgentConfig {
+        client: octet_ai::AiClient::new(),
+        model: build_model(&config.model),
+        session,
+        system: config.system.clone(),
+        sandbox,
+        // The approval card that turns these into grants is the next step; until
+        // then mutations and shell calls are refused instead of allowed.
+        effect_broker: EffectBroker::new(EffectPolicy::Controlled),
+        extensions,
+        max_turns: None,
+        reasoning: octet_ai::ReasoningConfig::Off,
+        reasoning_mode: octet_ai::ReasoningMode::Standard,
+        cache_retention: octet_ai::CacheRetention::Short,
+        session_id: None,
+    })
+    .map_err(|error| format!("could not start the agent: {error}"))
+}
+
+/// One octet event into the ones the transcript understands.
+fn translate(event: AgentEvent) -> Vec<OctetEvent> {
+    match event {
+        AgentEvent::OutputDelta { channel, text } => {
+            let channel = match channel {
+                OutputChannel::Text => Channel::Text,
+                OutputChannel::Reasoning => Channel::Reasoning,
+            };
+            vec![OctetEvent::Delta { channel, text }]
+        }
+        AgentEvent::ToolStarted { id, name, args } => vec![OctetEvent::ToolStarted {
+            id: id.0.clone(),
+            name,
+            args,
+        }],
+        AgentEvent::ToolFinished {
+            id,
+            result,
+            duration,
+        } => {
+            let (text, is_error) = match result {
+                Ok(output) => {
+                    let is_error = output.is_error();
+                    (output.text, is_error)
+                }
+                Err(error) => (format!("{error}"), true),
+            };
+            vec![OctetEvent::ToolFinished {
+                id: id.0.clone(),
+                text,
+                is_error,
+                duration_ms: duration.as_millis() as u64,
+            }]
+        }
+        AgentEvent::ToolPolicyDecision { name, decision, .. } if !decision.allowed => {
+            vec![OctetEvent::Denied {
+                name,
+                code: decision
+                    .denial_code
+                    .map(|code| format!("{code:?}"))
+                    .unwrap_or_default(),
+            }]
+        }
+        _ => Vec::new(),
+    }
+}
