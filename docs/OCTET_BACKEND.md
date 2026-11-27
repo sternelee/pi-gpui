@@ -146,6 +146,61 @@ Each stage leaves `main`-quality code; the pi backend stays until stage 5.
    compatibility docs, and the pi sections of the settings file. Feature-gate pi
    for one release if a transition period is wanted.
 
+## The product layer
+
+octet's product features (slash commands, sign-in, extension install, the
+session catalog index, export/import/share, updates) live in `octet_sdk`'s
+private modules. What is public: the `octet` CLI, the `octet-host` NDJSON
+protocol, the `octet-agent`/`octet-ai` crates, and a few helpers
+(`octet_sdk::provider::*`, `build_runtime`). So the GUI's product layer is split
+by what each piece needs:
+
+| Where | What it owns |
+|---|---|
+| **in process** (`octet-agent`, `octet-ai`) | turns and streaming, tools, extension host, compaction, session tree/fork, delegation, effects and approvals, skills, context/usage/cost, reading and writing the session file |
+| **the `octet` CLI, as a subprocess** | sign-in and logout (`octet --login`, the setup wizard), extension install and updates (`octet extension …`), binary update (`octet update`), session export/import/share/repair (`octet sessions …`), `octet migrate pi`, `octet doctor` |
+| **this app** | transcript, sidebar and docks, approvals UI, themes, keybindings, panels, slash-command surface, model and thinking pickers |
+| **`octet-host`** | not used: same product layer, but a process boundary and no executable extensions |
+
+The CLI split is deliberate: those flows are the parts octet keeps private, they
+are interactive by nature, and their output is the thing the user needs to see.
+The GUI runs them with the user's own `octet` binary and shows stdout/stderr,
+rather than reimplementing a credential store or a package verifier.
+
+### Slash commands and where each lands
+
+The commands a pi user will look for, and their path in this app:
+
+| Command | Implementation |
+|---|---|
+| `/new`, `/resume`, `/name`, `/session` | GUI + the session store (below) |
+| `/model`, `/thinking`, `/fast` | `octet-ai` catalog + `Agent::{set_reasoning,set_service_tier}` |
+| `/compact`, `/answer` | `Agent` compaction and steering |
+| `/tree`, `/fork`, `/clone` | `Session` tree and fork APIs |
+| `/status`, `/context`, `/cost`, `/cache` | `Agent::{request_context_breakdown,usage}`, `octet_ai` pricing |
+| `/login`, `/setup`, `/logout` | `octet` CLI |
+| `/extensions`, `/skills` | enable/disable in app settings + `ExtensionHost`; install via `octet extension …` |
+| `/subagents` | `octet-agent` delegation events |
+| `/export`, `/import`, `/share` | `octet sessions …` |
+| `/update`, `/changelog` | `octet update` for the agent; this app's own updater stays |
+| `/goal` | `octet-agent` goal store |
+| `/theme`, `/verbose`, `/hotkeys`, `/copy`, `/help`, `/exit` | ours (the app's own surfaces) |
+
+### Session catalog
+
+`src/octet/sessions.rs` reads octet's store directly: the workspace key is
+FNV-1a over the workspace path (`{hash:012x}`), sessions live under
+`${OCTET_SESSION_DIR:-~/.octet/sessions}/<key>/*.jsonl`, and the sidebar needs
+only the first user message, the newest timestamp and the entry count. Titles
+come from that file, unknown records are ignored, and a torn last line (a crash)
+does not drop the row. `--octet-sessions` prints the same listing without the
+window. Deleting moves the file to the store's `.trash/`, as octet's own delete
+does.
+
+Octet keeps a disposable SQLite index (`.catalog/sessions-v1.sqlite3`) for fast
+listing; we scan the JSONL instead, which is octet's own fallback and avoids a
+SQLite dependency in the GUI.
+
 ## Decisions
 
 - **Tool permissions**: `EffectPolicy::Controlled`, with an approval card in the

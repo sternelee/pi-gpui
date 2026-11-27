@@ -58,6 +58,22 @@ fn main() {
         println!("{}", pi::compatibility_json());
         return;
     }
+    // The octet session catalog without the window, for the same reason.
+    if std::env::args().nth(1).as_deref() == Some("--octet-sessions") {
+        let workspace = std::env::args_os()
+            .nth(2)
+            .map(PathBuf::from)
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+        #[cfg(feature = "octet")]
+        octet::debug_sessions(workspace);
+        #[cfg(not(feature = "octet"))]
+        {
+            let _ = workspace;
+            eprintln!("pi-gpui: built without the octet backend (--features octet)");
+            std::process::exit(2);
+        }
+        return;
+    }
     // One octet turn without the window: the backend's own check while it is
     // built (docs/OCTET_BACKEND.md). Reads the route from the environment.
     if std::env::args().nth(1).as_deref() == Some("--octet-turn") {

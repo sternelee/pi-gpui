@@ -5,6 +5,8 @@
 //! reach the UI as [`OctetEvent`]s over a bounded channel, the same shape as
 //! pi's [`crate::jsonl::JsonlMessage`] stream.
 
+pub mod sessions;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -237,10 +239,21 @@ pub fn debug_turn(prompt: String) {
         context_window: number("OCTET_CONTEXT_WINDOW", 128_000),
         max_output_tokens: number("OCTET_MAX_OUTPUT", 8192),
     };
-    let workspace = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let workspace = std::env::current_dir()
+        .unwrap_or_else(|_| PathBuf::from("."))
+        .canonicalize()
+        .unwrap_or_else(|_| PathBuf::from("."));
+    // Default into octet's own store, where `--octet-sessions` and the sidebar
+    // look, with the timestamped name octet gives new sessions.
     let session_file = std::env::var("OCTET_SESSION_FILE")
         .map(PathBuf::from)
-        .unwrap_or_else(|_| std::env::temp_dir().join("pi-gpui-octet-turn.jsonl"));
+        .unwrap_or_else(|_| {
+            let millis = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|age| age.as_millis())
+                .unwrap_or_default();
+            sessions::workspace_dir(&workspace).join(format!("{millis}-octet-turn.jsonl"))
+        });
     let backend = match OctetBackend::new() {
         Ok(backend) => backend,
         Err(error) => {
@@ -281,5 +294,32 @@ pub fn debug_turn(prompt: String) {
     println!("\npi-gpui: session {}", session_file.display());
     if failed {
         std::process::exit(1);
+    }
+}
+
+/// Lists this workspace's octet sessions: `--octet-sessions [workspace]`.
+/// The sidebar will read the same [`sessions::list`].
+pub fn debug_sessions(workspace: PathBuf) {
+    let workspace = workspace
+        .canonicalize()
+        .unwrap_or_else(|_| workspace.clone());
+    let directory = sessions::workspace_dir(&workspace);
+    println!("workspace {}", workspace.display());
+    println!("store     {}", directory.display());
+    let found = sessions::list(&workspace);
+    if found.is_empty() {
+        println!("no sessions");
+        return;
+    }
+    for session in found {
+        let updated = session
+            .updated_unix_ms
+            .map(|milliseconds| format!("{milliseconds}"))
+            .unwrap_or_else(|| "-".to_string());
+        println!(
+            "{updated:>14}  {:>3} entries  {}",
+            session.entries, session.title
+        );
+        println!("{:>14}  {}", "", session.path.display());
     }
 }
