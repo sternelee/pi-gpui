@@ -6,6 +6,7 @@
 //! pi's [`crate::jsonl::JsonlMessage`] stream had.
 
 pub mod bridge;
+pub mod models;
 pub mod session;
 pub mod sessions;
 
@@ -204,10 +205,28 @@ pub fn new_session_file(workspace: &std::path::Path) -> PathBuf {
 pub fn debug_turn(prompt: String) {
     use std::io::Write as _;
 
-    let route = model_from_env().unwrap_or_else(|error| {
-        eprintln!("pi-gpui: {error}");
-        std::process::exit(2);
-    });
+    // A route from the environment for scripted tests, else octet's own
+    // default model from its catalog and config.
+    let model = match model_from_env() {
+        Ok(route) => build_model(&route),
+        Err(_) => {
+            let id = models::default_model()
+                .or_else(|| {
+                    models::choices()
+                        .ok()?
+                        .first()
+                        .map(|choice| choice.id.clone())
+                })
+                .unwrap_or_else(|| {
+                    eprintln!("pi-gpui: octet's catalog has no models");
+                    std::process::exit(2);
+                });
+            models::resolve(&id).unwrap_or_else(|error| {
+                eprintln!("pi-gpui: {error}");
+                std::process::exit(2);
+            })
+        }
+    };
     let workspace = std::env::current_dir()
         .unwrap_or_else(|_| PathBuf::from("."))
         .canonicalize()
@@ -217,7 +236,7 @@ pub fn debug_turn(prompt: String) {
         workspace,
         session_file: session_file.clone(),
         system: "You are octet, a coding agent working in the user's project.".to_string(),
-        model: route,
+        model,
     });
     if let Err(error) = handle.prompt(prompt) {
         eprintln!("pi-gpui: {error}");

@@ -394,6 +394,9 @@ pub struct ChatView {
     /// height) once it has been laid out, so the line itself is in view.
     reveal_within: Option<(usize, f32)>,
     model: Option<ModelInfo>,
+    /// The model id this octet session runs (and restarts with).
+    #[cfg_attr(not(feature = "octet"), allow(dead_code))]
+    octet_model: Option<SharedString>,
     thinking_level: Option<String>,
     thinking_levels: Vec<SharedString>,
     available_models: Option<Vec<ModelInfo>>,
@@ -563,6 +566,7 @@ impl ChatView {
             reveal: None,
             reveal_within: None,
             model: None,
+            octet_model: None,
             thinking_level: None,
             thinking_levels: Vec::new(),
             available_models: None,
@@ -965,15 +969,88 @@ impl ChatView {
     /// Starts octet's agent for this session, in this process.
     #[cfg(feature = "octet")]
     fn start_octet(&mut self, cx: &mut Context<Self>) {
-        let route = match crate::octet::model_from_env() {
-            Ok(route) => route,
-            Err(error) => {
-                self.connection = Connection::Failed(error);
-                cx.emit(ChatEvent::Changed);
-                cx.notify();
-                return;
-            }
+        // octet's own catalog and settings: the default model is `model` in
+        // ~/.octet/config.toml. `OCTET_MODEL` still wins, for scripted tests.
+        let chosen = self
+            .octet_model
+            .as_ref()
+            .map(|id| id.to_string())
+            .or_else(|| std::env::var("OCTET_MODEL").ok())
+            .or_else(crate::octet::models::default_model)
+            .or_else(|| {
+                let choices = crate::octet::models::choices().ok()?;
+                // Prefer one that can actually run; otherwise octet's first, so
+                // the picker and the sign-in hint have something to point at.
+                choices
+                    .iter()
+                    .find(|choice| choice.available)
+                    .or_else(|| choices.first())
+                    .map(|choice| choice.id.clone())
+            });
+        let Some(chosen) = chosen else {
+            self.connection = Connection::Failed(
+                "octet has no models configured; set a model in ~/.octet/config.toml".to_string(),
+            );
+            cx.emit(ChatEvent::Changed);
+            cx.notify();
+            return;
         };
+        // A scripted endpoint wins, the same override `--octet-turn` has.
+        let scripted = crate::octet::model_from_env().ok();
+        let model = match &scripted {
+            Some(route) => crate::octet::build_model(route),
+            None => match crate::octet::models::resolve(&chosen) {
+                Ok(model) => model,
+                Err(error) => {
+                    self.connection = Connection::Failed(error);
+                    cx.emit(ChatEvent::Changed);
+                    cx.notify();
+                    return;
+                }
+            },
+        };
+        self.octet_model = Some(SharedString::from(chosen.clone()));
+        self.model = Some(ModelInfo {
+            provider: SharedString::from(model.spec.endpoint.0.clone()),
+            id: SharedString::from(chosen.clone()),
+            name: SharedString::from(
+                model
+                    .spec
+                    .display_name
+                    .clone()
+                    .unwrap_or_else(|| chosen.clone()),
+            ),
+            context_window: Some(model.spec.limits.context_window),
+        });
+        self.available_models = match scripted {
+            Some(_) => Some(Vec::new()),
+            None => crate::octet::models::choices().ok().map(|choices| {
+                choices
+                    .into_iter()
+                    .map(|choice| ModelInfo {
+                        provider: SharedString::from(choice.provider),
+                        id: SharedString::from(choice.id),
+                        name: SharedString::from(choice.name),
+                        context_window: Some(choice.context_window),
+                    })
+                    .collect()
+            }),
+        };
+        // A provider whose key is visibly missing: say so instead of failing in
+        // the provider's error wording.
+        if scripted.is_none()
+            && let Ok(choices) = crate::octet::models::choices()
+            && let Some(choice) = choices.iter().find(|choice| choice.id == chosen)
+            && let Some(variable) = &choice.needs
+        {
+            self.push_notice(
+                Tone::Warning,
+                format!(
+                    "No {variable} in this session's environment. Sign in with `octet --login {}`, or export {variable}, then reload (⌘⇧R).",
+                    choice.provider
+                ),
+            );
+        }
         let session_file = self
             .session_file
             .clone()
@@ -984,7 +1061,7 @@ impl ChatView {
                 workspace: self.workspace.clone(),
                 session_file,
                 system: OCTET_SYSTEM.to_string(),
-                model: route,
+                model,
             });
         self.connection = Connection::Octet(handle);
         self._events_task = cx.spawn(async move |this, cx| {
@@ -2351,6 +2428,16 @@ impl ChatView {
         if self.model.as_ref() == Some(&model) {
             return;
         }
+        #[cfg(feature = "octet")]
+        if matches!(self.connection, Connection::Octet(_)) {
+            // octet's agent is built with its model, so switching restarts it on
+            // the same session file: the transcript and history stay.
+            self.octet_model = Some(model.id.clone());
+            self.model = Some(model);
+            self.start_process(cx);
+            cx.notify();
+            return;
+        }
         self.switching_model = true;
         self.send_all([json!({
             "type": "set_model",
@@ -2623,10 +2710,17 @@ impl ChatView {
                         .child(Label::new(message).size(LabelSize::Small))
                         .child(
                             h_flex().child(
-                                Button::new("restart-pi", "Restart pi")
-                                    .icon(IconName::Refresh)
-                                    .style(ButtonStyle::Filled)
-                                    .on_click(cx.listener(|this, _, _, cx| this.start_process(cx))),
+                                Button::new(
+                                    "restart-pi",
+                                    if octet_backend() {
+                                        "Restart octet"
+                                    } else {
+                                        "Restart pi"
+                                    },
+                                )
+                                .icon(IconName::Refresh)
+                                .style(ButtonStyle::Filled)
+                                .on_click(cx.listener(|this, _, _, cx| this.start_process(cx))),
                             ),
                         ),
                 )

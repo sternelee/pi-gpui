@@ -10,7 +10,7 @@ use octet_agent::{
     FinishReason, OutputChannel, SandboxConfig, Session, ToolProgress,
 };
 
-use super::{ApprovalRequest, Channel, ModelRoute, OctetEvent, build_model};
+use super::{ApprovalRequest, Channel, OctetEvent};
 
 /// What the UI asks the session to do.
 enum Command {
@@ -54,7 +54,7 @@ pub struct SessionConfig {
     pub workspace: std::path::PathBuf,
     pub session_file: std::path::PathBuf,
     pub system: String,
-    pub model: ModelRoute,
+    pub model: octet_ai::Model,
 }
 
 /// Starts a session on the current octet runtime and returns its handle with
@@ -186,7 +186,7 @@ fn build_agent(config: &SessionConfig) -> Result<Agent, String> {
     sandbox.allow_process = true;
     Agent::new(AgentConfig {
         client: octet_ai::AiClient::new(),
-        model: build_model(&config.model),
+        model: config.model.clone(),
         session,
         system: config.system.clone(),
         sandbox,

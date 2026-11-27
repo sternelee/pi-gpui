@@ -234,6 +234,26 @@ Octet keeps a disposable SQLite index (`.catalog/sessions-v1.sqlite3`) for fast
 listing; we scan the JSONL instead, which is octet's own fallback and avoids a
 SQLite dependency in the GUI.
 
+## Models and sign-in
+
+The picker runs on octet's own catalog (`octet_ai::ModelCatalog::builtin()`, the
+snapshot compiled into octet) and octet's own settings: the default model is the
+`model` key of `~/.octet/config.toml`, and `src/octet/models.rs` marks a model
+whose endpoint needs an environment variable that is not set. Picking another
+model restarts the agent on the same session file — octet's agent is built with
+its model, so this keeps history and costs one restart instead of a model swap
+octet does not expose.
+
+Credentials stay octet's: the app never reads or writes octet's auth store.
+When a provider's key is visibly missing the transcript says so and names the
+command — `octet --login <provider>` — and reload (⌘⇧R) picks the new login up
+after octet writes it. Reading octet's credential store directly would duplicate
+a format octet keeps private.
+
+Still open here: custom providers declared in octet's config, the login flow as
+a card with a copy button (today it is a transcript notice), reasoning levels
+(`/thinking`), and the context ring, which needs octet's usage records.
+
 ## Decisions
 
 - **Tool permissions**: `EffectPolicy::Controlled`, with an approval card in the
