@@ -1142,10 +1142,22 @@ impl ChatView {
         cx.notify();
     }
 
-    /// Sends a command with a fresh request id and returns the id.
+    /// Sends a pi command with a fresh request id and returns the id.
+    ///
+    /// Only the pi backend speaks this protocol. On octet the callers are the
+    /// pi-only surfaces (tree, compaction, model switching, stats) that are not
+    /// wired to octet yet, so say that instead of blaming a missing process.
     fn send(&mut self, mut command: Value) -> Result<String, String> {
         let Connection::Ready(process) = &self.connection else {
-            return Err("pi is not connected".to_string());
+            return Err(match self.connection {
+                Connection::Octet(_) => {
+                    "This session runs on octet; that command is not wired to it yet.".to_string()
+                }
+                Connection::Failed(_) | Connection::Exited(_) => {
+                    "the agent is not running".to_string()
+                }
+                Connection::Ready(_) => unreachable!(),
+            });
         };
         self.next_request_id += 1;
         let id = format!("ui-{}", self.next_request_id);
