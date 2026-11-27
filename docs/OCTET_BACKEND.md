@@ -150,9 +150,19 @@ Each stage leaves `main`-quality code; the pi backend stays until stage 5.
    so the row model, list bookkeeping, markdown and tool rows stay in one
    place. That shim is deliberately temporary: when the rows are fed directly
    the bridge goes away. Not wired yet: steering (a prompt during a run is
-   refused with a notice), approvals, the model label and context ring, the
-   session tree and search, and anything that talks to pi's RPC (compaction,
-   model switching, usage).
+   refused with a notice), the model label and context ring, the session tree
+   and search, and anything that talks to pi's RPC (compaction, model
+   switching, usage).
+3. **Approvals** (done): under `Controlled`, a shell call or a workspace write
+   makes the broker ask through `ToolProgress::Confirmation`. The GUI shows that
+   as a card in the transcript — the tool's own question, its bounded detail, a
+   warning icon for destructive effects — with **Allow once** and **Deny**.
+   Allowing calls `ToolConfirmation::respond(true)`, the broker issues a
+   one-shot grant bound to that exact intent, and the tool runs; denying
+   answers `false` and the tool fails with `ApprovalDenied`. The broker waits up
+   to five minutes for an answer, a run that ends first answers `false` for the
+   cards it leaves, and the card stays in the transcript marked *Allowed once*
+   or *Denied* so the record shows what was permitted.
 2. **Transcript**: map `AgentEvent` to the existing rows (text, reasoning, tools,
    errors, usage), including cancellation and steering.
 3. **Sessions**: own the store (list, open, resume, rename, delete, tree, search),

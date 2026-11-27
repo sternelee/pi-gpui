@@ -347,6 +347,12 @@ enum Row {
     },
     /// A question from an extension (see `dialog`).
     Dialog(dialog::DialogRow),
+    /// octet wants this exact effect approved; `None` until it is answered.
+    #[cfg(feature = "octet")]
+    Approval {
+        request: crate::octet::ApprovalRequest,
+        answered: Option<bool>,
+    },
 }
 
 /// A fork in progress: pi forks only from a user message, so a fork from
@@ -984,6 +990,11 @@ impl ChatView {
         self._events_task = cx.spawn(async move |this, cx| {
             let mut bridge = crate::octet::bridge::Bridge::default();
             while let Some(event) = events.next().await {
+                if let crate::octet::OctetEvent::Approval(request) = event {
+                    this.update(cx, |this, cx| this.show_approval(request, cx))
+                        .ok();
+                    continue;
+                }
                 let records = bridge.records(&event);
                 if records.is_empty() {
                     continue;
@@ -1204,12 +1215,7 @@ impl ChatView {
         let record_type = record["type"].as_str().unwrap_or_default();
         match record_type {
             "response" => self.apply_response(record, cx),
-            // The octet bridge has no pi record for these two.
-            "octet_notice" => {
-                let name = record["name"].as_str().unwrap_or("tool");
-                let code = record["code"].as_str().unwrap_or("denied");
-                self.push_notice(Tone::Warning, format!("{name} needs approval ({code})."));
-            }
+            // The octet bridge has no pi record for this one.
             "octet_error" => {
                 let message = record["message"].as_str().unwrap_or("octet failed");
                 self.push_notice(Tone::Error, message.to_string());
@@ -1219,6 +1225,18 @@ impl ChatView {
                 self.pending_prompt = false;
             }
             "agent_settled" => {
+                // A run that ends leaves no tool waiting on the user; the
+                // unanswered cards become refusals instead of lying around.
+                #[cfg(feature = "octet")]
+                for (index, row) in self.rows.iter_mut().enumerate() {
+                    if let Row::Approval { request, answered } = row
+                        && answered.is_none()
+                    {
+                        request.respond(false);
+                        *answered = Some(false);
+                        changed.push(index);
+                    }
+                }
                 self.running = false;
                 self.pending_prompt = false;
                 self.close_dialog(dialog::DialogState::Closed, changed, cx);
@@ -2461,6 +2479,33 @@ impl ChatView {
         }
     }
 
+    /// Adds the approval card for a tool that needs this exact effect.
+    #[cfg(feature = "octet")]
+    fn show_approval(&mut self, request: crate::octet::ApprovalRequest, cx: &mut Context<Self>) {
+        let previous_len = self.rows.len();
+        self.rows.push(Row::Approval {
+            request,
+            answered: None,
+        });
+        self.sync_list(previous_len, Vec::new());
+        cx.notify();
+    }
+
+    /// Answers an approval card: one exact effect, allowed or refused.
+    #[cfg(feature = "octet")]
+    fn answer_approval(&mut self, index: usize, approved: bool, cx: &mut Context<Self>) {
+        let Some(Row::Approval { request, answered }) = self.rows.get_mut(index) else {
+            return;
+        };
+        if answered.is_some() {
+            return;
+        }
+        request.respond(approved);
+        *answered = Some(approved);
+        self.list_state.splice(index..index + 1, 1);
+        cx.notify();
+    }
+
     /// What pi is doing right now, shown above the composer.
     fn activity(&self) -> Option<String> {
         if self.forking.is_some() {
@@ -2960,8 +3005,86 @@ impl ChatView {
                     )
                     .into_any_element()
             }
+            #[cfg(feature = "octet")]
+            Row::Approval { request, answered } => {
+                let destructive = request.confirmation.destructive;
+                let mut card = v_flex()
+                    .gap(px(8.))
+                    .p(px(10.))
+                    .rounded(px(5.))
+                    .border_1()
+                    .border_color(if destructive {
+                        Color::Error.text(cx)
+                    } else {
+                        colors.border
+                    })
+                    .bg(colors.editor_background)
+                    .child(
+                        h_flex()
+                            .items_start()
+                            .gap(px(6.))
+                            .child(
+                                div().pt(px(2.)).child(
+                                    Icon::new(if destructive {
+                                        IconName::Warning
+                                    } else {
+                                        IconName::Info
+                                    })
+                                    .size(IconSize::XSmall)
+                                    .color(if destructive {
+                                        Color::Error
+                                    } else {
+                                        Color::Muted
+                                    }),
+                                ),
+                            )
+                            .child(
+                                Label::new(request.confirmation.prompt.clone())
+                                    .size(LabelSize::Small),
+                            ),
+                    );
+                if let Some(detail) = request.confirmation.detail.clone() {
+                    card = card.child(
+                        Label::new(detail)
+                            .size(LabelSize::XSmall)
+                            .color(Color::Muted),
+                    );
+                }
+                card = card.child(match *answered {
+                    Some(true) => Label::new("Allowed once.")
+                        .size(LabelSize::XSmall)
+                        .color(Color::Success)
+                        .into_any_element(),
+                    Some(false) => Label::new("Denied.")
+                        .size(LabelSize::XSmall)
+                        .color(Color::Muted)
+                        .into_any_element(),
+                    None => h_flex()
+                        .gap(px(6.))
+                        .child(
+                            Button::new(("approval-allow", index), "Allow once")
+                                .style(ButtonStyle::Filled)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.answer_approval(index, true, cx)
+                                })),
+                        )
+                        .child(
+                            Button::new(("approval-deny", index), "Deny").on_click(cx.listener(
+                                move |this, _, _, cx| this.answer_approval(index, false, cx),
+                            )),
+                        )
+                        .into_any_element(),
+                });
+                card.into_any_element()
+            }
         };
 
+        #[cfg(feature = "octet")]
+        let forkable = !matches!(
+            row,
+            Row::Notice { .. } | Row::Summary { .. } | Row::Dialog(_) | Row::Approval { .. }
+        ) && self.can_fork();
+        #[cfg(not(feature = "octet"))]
         let forkable = !matches!(
             row,
             Row::Notice { .. } | Row::Summary { .. } | Row::Dialog(_)

@@ -53,11 +53,11 @@ impl Bridge {
                 "isError": is_error,
                 "durationMs": duration_ms,
             })],
-            OctetEvent::Denied { name, code } => {
-                // The matching tool execution end carries the failure; this only
-                // keeps the reason, which pi's records have no field for.
-                vec![json!({ "type": "octet_notice", "name": name, "code": code })]
-            }
+            // Approvals are a card the UI adds, not a transcript row.
+            OctetEvent::Approval(_) => Vec::new(),
+            // The tool row and the approval card already say what happened; a
+            // separate notice would repeat them.
+            OctetEvent::Denied { .. } => Vec::new(),
             OctetEvent::Settled { aborted } => {
                 self.assistant_open = false;
                 vec![json!({ "type": "agent_settled", "aborted": aborted })]

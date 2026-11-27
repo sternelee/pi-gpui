@@ -26,6 +26,31 @@ pub enum Channel {
     Reasoning,
 }
 
+/// A tool the policy wants the user to approve, answered exactly once.
+#[derive(Clone)]
+pub struct ApprovalRequest {
+    /// The tool call this belongs to, so the card lands on its row.
+    pub id: String,
+    pub confirmation: octet_agent::tool::ToolConfirmation,
+}
+
+impl ApprovalRequest {
+    /// Answers the tool: `true` allows this one exact effect.
+    pub fn respond(&self, approved: bool) {
+        self.confirmation.respond(approved);
+    }
+}
+
+impl std::fmt::Debug for ApprovalRequest {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ApprovalRequest")
+            .field("id", &self.id)
+            .field("prompt", &self.confirmation.prompt)
+            .finish_non_exhaustive()
+    }
+}
+
 /// What a session tells the UI.
 #[derive(Debug)]
 pub enum OctetEvent {
@@ -50,6 +75,8 @@ pub enum OctetEvent {
         name: String,
         code: String,
     },
+    /// A tool wants this exact effect approved by the user.
+    Approval(ApprovalRequest),
     /// The turn ended. `aborted` when the user stopped it.
     Settled {
         aborted: bool,
@@ -214,6 +241,11 @@ pub fn debug_turn(prompt: String) {
             OctetEvent::Failed(error) => {
                 eprintln!("\npi-gpui: {error}");
                 failed = true;
+            }
+            OctetEvent::Approval(request) => {
+                // The debug entry has no one to ask: approving would be a lie.
+                eprintln!("pi-gpui: approval needed: {}", request.confirmation.prompt);
+                request.respond(false);
             }
             OctetEvent::Settled { .. } => break,
             OctetEvent::ToolStarted { name, .. } => eprintln!("\npi-gpui: tool {name}"),

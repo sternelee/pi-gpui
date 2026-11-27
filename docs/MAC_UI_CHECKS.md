@@ -53,6 +53,10 @@ ui() {
 ui 'click 520 731' 'type hello' 'key enter' 'wait 3000' 'shot /tmp/window.png'
 ```
 
+A screenshot of a black window usually means the display went to sleep, not
+that the app stopped drawing. Hold it awake for a run with
+`caffeinate -d -u -t 900 &`.
+
 ## Limits
 
 - The app draws a frame after every command, because macOS stops the display link of a hidden window. Animations between commands are not captured.

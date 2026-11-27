@@ -7,10 +7,10 @@ use futures::StreamExt as _;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use octet_agent::{
     Agent, AgentConfig, AgentEvent, CoreTools, EffectBroker, EffectPolicy, ExtensionHost,
-    FinishReason, OutputChannel, SandboxConfig, Session,
+    FinishReason, OutputChannel, SandboxConfig, Session, ToolProgress,
 };
 
-use super::{Channel, ModelRoute, OctetEvent, build_model};
+use super::{ApprovalRequest, Channel, ModelRoute, OctetEvent, build_model};
 
 /// What the UI asks the session to do.
 enum Command {
@@ -220,6 +220,13 @@ fn translate(event: AgentEvent) -> Vec<OctetEvent> {
                 duration_ms: duration.as_millis() as u64,
             }]
         }
+        AgentEvent::ToolProgress {
+            id,
+            progress: ToolProgress::Confirmation(confirmation),
+        } => vec![OctetEvent::Approval(ApprovalRequest {
+            id: id.0,
+            confirmation,
+        })],
         AgentEvent::ToolPolicyDecision { name, decision, .. } if !decision.allowed => {
             vec![OctetEvent::Denied {
                 name,
