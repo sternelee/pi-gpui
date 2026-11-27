@@ -134,6 +134,23 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys(numbered);
 }
 
+/// What the status bar calls the agent.
+fn agent_label() -> &'static str {
+    if octet_backend() { "octet" } else { "pi" }
+}
+
+/// Whether this session runs on octet.
+fn octet_backend() -> bool {
+    #[cfg(feature = "octet")]
+    {
+        crate::octet::enabled()
+    }
+    #[cfg(not(feature = "octet"))]
+    {
+        false
+    }
+}
+
 /// The "installation" the UI shows while the agent is octet: no binary to find,
 /// the version is the crate's.
 #[cfg(feature = "octet")]
@@ -3166,12 +3183,16 @@ impl HubView {
                     {
                         (
                             Color::Warning,
-                            format!("pi {} · update needed", installation.version),
+                            format!("{} {} · update needed", agent_label(), installation.version),
                         )
                     }
                     pi::CheckError::Unsupported { installation } => (
                         Color::Accent,
-                        format!("pi {} · not supported yet", installation.version),
+                        format!(
+                            "{} {} · not supported yet",
+                            agent_label(),
+                            installation.version
+                        ),
                     ),
                 };
                 footer.child(
@@ -4128,9 +4149,9 @@ impl HubView {
             }))
             .child(
                 Label::new(if untested {
-                    format!("pi {} · not tested yet", installation.version)
+                    format!("{} {} · not tested yet", agent_label(), installation.version)
                 } else {
-                    format!("pi {}", installation.version)
+                    format!("{} {}", agent_label(), installation.version)
                 })
                 .size(LabelSize::Small)
                 .color(Color::Muted),

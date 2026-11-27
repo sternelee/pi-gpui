@@ -7,8 +7,10 @@ license = "MIT"
 publish = false
 
 [features]
-# The octet backend, ported in docs/OCTET_BACKEND.md. Off until it replaces pi
-# (stage 5); build and test it with `--features octet`.
+# The octet backend (docs/OCTET_BACKEND.md), on by default now that it is the
+# agent this app targets. `--no-default-features` builds the pi backend while it
+# is still here; pi is deleted in the last stage of that document.
+default = ["octet"]
 octet = ["dep:octet-agent", "dep:octet-ai", "dep:tokio", "dep:url", "dep:http"]
 
 [dependencies]
