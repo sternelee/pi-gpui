@@ -6,6 +6,7 @@
 //! pi's [`crate::jsonl::JsonlMessage`] stream had.
 
 pub mod bridge;
+pub mod cli;
 pub mod models;
 pub mod session;
 pub mod sessions;
@@ -303,5 +304,43 @@ pub fn debug_sessions(workspace: PathBuf) {
             session.entries, session.title
         );
         println!("{:>14}  {}", "", session.path.display());
+    }
+}
+
+/// Runs one octet CLI command and prints what it said:
+/// `--octet-cli login anthropic`, `--octet-cli extension install NAME`,
+/// `--octet-cli update`. The panel will call the same [`cli::Octet`] values.
+pub fn debug_cli(args: Vec<String>) {
+    let Some(kind) = args.first().map(String::as_str) else {
+        eprintln!("pi-gpui: --octet-cli login|logout|extension install|update …");
+        std::process::exit(2);
+    };
+    let rest = args.get(1).cloned().unwrap_or_default();
+    let command = match (kind, rest.as_str()) {
+        ("login", provider) if !provider.is_empty() => cli::Octet::login(provider),
+        ("logout", provider) if !provider.is_empty() => cli::Octet::logout(provider),
+        ("install", spec) if !spec.is_empty() => cli::Octet::extension_install(spec),
+        ("extension", spec) if !spec.is_empty() => cli::Octet::extension_install(spec),
+        ("update", _) => cli::Octet::update(),
+        _ => {
+            eprintln!("pi-gpui: --octet-cli login|logout|extension install|update …");
+            std::process::exit(2);
+        }
+    };
+    println!("$ {}", command.display());
+    match command.run() {
+        Ok(output) => {
+            println!("{}", cli::report(&output));
+            if !output.status.success() {
+                std::process::exit(1);
+            }
+        }
+        Err(error) => {
+            eprintln!(
+                "pi-gpui: could not run {}: {error}",
+                command.program.display()
+            );
+            std::process::exit(1);
+        }
     }
 }

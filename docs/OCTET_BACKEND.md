@@ -250,9 +250,27 @@ command — `octet --login <provider>` — and reload (⌘⇧R) picks the new lo
 after octet writes it. Reading octet's credential store directly would duplicate
 a format octet keeps private.
 
-Still open here: custom providers declared in octet's config, the login flow as
-a card with a copy button (today it is a transcript notice), reasoning levels
+Still open here: custom providers declared in octet's config, reasoning levels
 (`/thinking`), and the context ring, which needs octet's usage records.
+
+### The maintenance surface: octet's CLI as a subprocess
+
+`src/octet/cli.rs` builds the commands the GUI will offer and runs them with the
+user's own `octet` (`OCTET_EXECUTABLE`, else `octet` from `PATH`), keeping
+stdout and stderr for a panel to show:
+
+| Action | Command |
+|---|---|
+| Sign in | `octet --login <provider>` |
+| Sign out | `octet --logout <provider>` |
+| Install an extension | `octet extension install <spec>` |
+| Update the agent | `octet update` |
+
+`--octet-cli login anthropic` runs one of them from the terminal today. The
+panel and its cards are the next step: one output surface reused by all four,
+started from the settings page and from the sign-in notice in the transcript,
+with a copy button for the command and a reload (⌘⇧R) after a change that
+matters to a running session.
 
 ## Decisions
 

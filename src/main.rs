@@ -75,6 +75,19 @@ fn main() {
         #[cfg(feature = "octet")]
         return;
     }
+    // octet's own CLI, for the panel that is next: `--octet-cli update` etc.
+    if std::env::args().nth(1).as_deref() == Some("--octet-cli") {
+        let args: Vec<String> = std::env::args().skip(2).collect();
+        #[cfg(feature = "octet")]
+        octet::debug_cli(args);
+        #[cfg(not(feature = "octet"))]
+        {
+            let _ = args;
+            eprintln!("pi-gpui: built without the octet backend (--features octet)");
+            std::process::exit(2);
+        }
+        return;
+    }
     // One octet turn without the window: the backend's own check while it is
     // built (docs/OCTET_BACKEND.md). Reads the route from the environment.
     if std::env::args().nth(1).as_deref() == Some("--octet-turn") {
