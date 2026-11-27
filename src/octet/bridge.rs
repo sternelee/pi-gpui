@@ -53,6 +53,12 @@ impl Bridge {
                 "isError": is_error,
                 "durationMs": duration_ms,
             })],
+            // The reply is complete: the next delta belongs to a new assistant
+            // row, so a steering message and what follows it stay in order.
+            OctetEvent::TurnFinished => {
+                self.assistant_open = false;
+                Vec::new()
+            }
             // Approvals are a card the UI adds, not a transcript row.
             OctetEvent::Approval(_) => Vec::new(),
             // The tool row and the approval card already say what happened; a

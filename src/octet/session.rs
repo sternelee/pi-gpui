@@ -15,6 +15,8 @@ use super::{ApprovalRequest, Channel, ModelRoute, OctetEvent, build_model};
 /// What the UI asks the session to do.
 enum Command {
     Prompt(String),
+    /// Injected into the running turn at its next safe point.
+    Steer(String),
     Cancel,
 }
 
@@ -28,6 +30,10 @@ pub struct SessionHandle {
 impl SessionHandle {
     pub fn prompt(&self, text: impl Into<String>) -> Result<(), String> {
         self.send(Command::Prompt(text.into()))
+    }
+
+    pub fn steer(&self, text: impl Into<String>) -> Result<(), String> {
+        self.send(Command::Steer(text.into()))
     }
 
     /// Stops the running turn. Dropping the run is octet's settle-on-drop path:
@@ -77,6 +83,8 @@ pub fn start(config: SessionConfig) -> (SessionHandle, UnboundedReceiver<OctetEv
         while let Some(command) = commands.next().await {
             let prompt = match command {
                 Command::Prompt(prompt) => prompt,
+                // Nothing is running to steer: treat it as the next prompt.
+                Command::Steer(prompt) => prompt,
                 // Nothing is running: a cancel is a no-op.
                 Command::Cancel => continue,
             };
@@ -88,6 +96,8 @@ pub fn start(config: SessionConfig) -> (SessionHandle, UnboundedReceiver<OctetEv
                     continue;
                 }
             };
+            // Steering goes through this clone for as long as the run lives.
+            let control = run.control();
             let mut aborted = false;
             let reason = loop {
                 tokio::select! {
@@ -108,8 +118,15 @@ pub fn start(config: SessionConfig) -> (SessionHandle, UnboundedReceiver<OctetEv
                             aborted = true;
                             break None;
                         }
-                        // A prompt while running is steering, which is not wired yet.
-                        Some(Command::Prompt(_)) => {}
+                        // octet queues it and hands it to the model at its next
+                        // safe point; a prompt while running steers the same way.
+                        Some(Command::Steer(text)) | Some(Command::Prompt(text)) => {
+                            if let Err(error) = control.steer(text).await {
+                                report(&mut events, OctetEvent::Failed(format!(
+                                    "could not steer: {error}"
+                                )));
+                            }
+                        }
                     },
                 }
             };
@@ -196,6 +213,7 @@ fn translate(event: AgentEvent) -> Vec<OctetEvent> {
             };
             vec![OctetEvent::Delta { channel, text }]
         }
+        AgentEvent::TurnFinished { .. } => vec![OctetEvent::TurnFinished],
         AgentEvent::ToolStarted { id, name, args } => vec![OctetEvent::ToolStarted {
             id: id.0.clone(),
             name,

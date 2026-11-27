@@ -1020,11 +1020,26 @@ impl ChatView {
         message: &str,
         cx: &mut Context<Self>,
     ) {
-        if self.running || self.pending_prompt {
-            self.push_notice(
-                Tone::Warning,
-                "Steering is not wired to the octet backend yet; wait for this run.".into(),
-            );
+        // A message sent while octet works is steering: it joins the running
+        // turn at octet's next safe point instead of starting a new one.
+        if self.running {
+            match handle.steer(message) {
+                Ok(()) => {
+                    self.rows.push(Row::User {
+                        at: Some(now_ms()),
+                        text: SharedString::from(message.to_string()),
+                        steering: true,
+                        images: attachments::image_paths_in(message)
+                            .into_iter()
+                            .map(Picture::File)
+                            .collect(),
+                    });
+                    self.composer.update(cx, |composer, cx| composer.clear(cx));
+                    self.list_state.reset(self.rows.len());
+                    cx.emit(ChatEvent::Changed);
+                }
+                Err(error) => self.push_notice(Tone::Error, error),
+            }
             cx.notify();
             return;
         }

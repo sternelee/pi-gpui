@@ -75,6 +75,8 @@ pub enum OctetEvent {
         name: String,
         code: String,
     },
+    /// One assistant turn ended (a steering message may have joined it).
+    TurnFinished,
     /// A tool wants this exact effect approved by the user.
     Approval(ApprovalRequest),
     /// The turn ended. `aborted` when the user stopped it.
@@ -252,7 +254,7 @@ pub fn debug_turn(prompt: String) {
             OctetEvent::ToolFinished { is_error, .. } if is_error => {
                 eprintln!("pi-gpui: tool failed")
             }
-            OctetEvent::ToolFinished { .. } => {}
+            OctetEvent::ToolFinished { .. } | OctetEvent::TurnFinished => {}
         }
     }
     println!("\npi-gpui: session {}", session_file.display());

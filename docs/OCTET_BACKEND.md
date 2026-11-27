@@ -149,10 +149,16 @@ Each stage leaves `main`-quality code; the pi backend stays until stage 5.
    feeds `AgentEvent`s to the existing `apply_batch` path as pi-shaped records,
    so the row model, list bookkeeping, markdown and tool rows stay in one
    place. That shim is deliberately temporary: when the rows are fed directly
-   the bridge goes away. Not wired yet: steering (a prompt during a run is
-   refused with a notice), the model label and context ring, the session tree
-   and search, and anything that talks to pi's RPC (compaction, model
-   switching, usage).
+   the bridge goes away. Not wired yet: the model label and context ring, the
+   session tree and search, and anything that talks to pi's RPC (compaction,
+   model switching, usage).
+
+   **Steering** works too: a message sent while octet runs joins the turn
+   (`RunControl::steer`) instead of starting a new one, the transcript marks the
+   row *Steering message*, and octet hands it to the model at its next safe
+   point. The bridge closes the assistant row at each `TurnFinished`, so the
+   answer to a steering message starts a fresh row below it rather than growing
+   the one above.
 3. **Approvals** (done): under `Controlled`, a shell call or a workspace write
    makes the broker ask through `ToolProgress::Confirmation`. The GUI shows that
    as a card in the transcript — the tool's own question, its bounded detail, a
