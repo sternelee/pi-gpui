@@ -210,3 +210,135 @@ mod tests {
         std::fs::remove_dir_all(&directory).ok();
     }
 }
+
+/// One entry of a session's graph, for the tree overlay.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TreeEntry {
+    pub id: String,
+    pub parent: Option<String>,
+    pub at_unix_ms: Option<u64>,
+    /// What the row says: the message text, or what the entry is.
+    pub label: String,
+    /// The active head of the stored session.
+    pub head: bool,
+}
+
+/// Every entry of a session with its parent, oldest first.
+///
+/// Reads the same JSONL as [`list`]: octet owns the writer, this only needs the
+/// graph the tree walks. `head` comes from the file's last `head` record.
+pub fn tree(path: &Path) -> Vec<TreeEntry> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let mut entries: Vec<TreeEntry> = Vec::new();
+    let mut head: Option<String> = None;
+    for line in text.lines() {
+        let Ok(record) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        match record.get("type").and_then(Value::as_str) {
+            Some("head") => head = record.get("id").and_then(Value::as_str).map(str::to_string),
+            Some("entry") => {
+                let Some(id) = record.get("id").and_then(Value::as_str) else {
+                    continue;
+                };
+                let value = record.get("value");
+                entries.push(TreeEntry {
+                    id: id.to_string(),
+                    parent: record
+                        .get("parent")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                    at_unix_ms: record.get("timestamp_unix_ms").and_then(Value::as_u64),
+                    label: label_of(value),
+                    head: false,
+                });
+            }
+            _ => {}
+        }
+    }
+    if let Some(head) = head {
+        for entry in &mut entries {
+            entry.head = entry.id == head;
+        }
+    }
+    entries
+}
+
+/// A tree row's text: the message body, or the kind of entry it is.
+fn label_of(value: Option<&Value>) -> String {
+    let Some(value) = value else {
+        return "Entry".to_string();
+    };
+    match value.get("type").and_then(Value::as_str) {
+        Some("message") => {
+            for role in ["User", "Assistant"] {
+                let Some(content) = value.get(role).and_then(|m| m.get("content")) else {
+                    continue;
+                };
+                let text: String = content
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|part| part.get("Text").and_then(Value::as_str))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                if !text.is_empty() {
+                    let trimmed: String = text.chars().take(100).collect();
+                    return if role == "User" {
+                        trimmed
+                    } else {
+                        format!("Assistant: {trimmed}")
+                    };
+                }
+            }
+            "Message".to_string()
+        }
+        Some("compaction") => "Compaction".to_string(),
+        Some("branch_summary") => "Branch summary".to_string(),
+        Some(other) => other.replace('_', " "),
+        None => "Entry".to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tree_tests {
+    use super::*;
+
+    #[test]
+    fn the_tree_keeps_parents_and_marks_the_head() {
+        let directory =
+            std::env::temp_dir().join(format!("pi-gpui-octet-tree-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("session.jsonl");
+        std::fs::write(
+            &path,
+            concat!(
+                r#"{"type":"entry","id":"e1","parent":null,"timestamp_unix_ms":1,"value":{"type":"message","User":{"content":[{"Text":"first ask"}]}}}"#,
+                "\n",
+                r#"{"type":"entry","id":"e2","parent":"e1","timestamp_unix_ms":2,"value":{"type":"message","Assistant":{"content":[{"Text":"first answer"}],"model":"m","protocol":"openai_chat"}}}"#,
+                "\n",
+                r#"{"type":"entry","id":"e3","parent":"e1","timestamp_unix_ms":3,"value":{"type":"message","User":{"content":[{"Text":"other branch"}]}}}"#,
+                "\n",
+                r#"{"type":"entry","id":"e4","parent":"e2","timestamp_unix_ms":4,"value":{"type":"compaction","summary":"so far","first_kept":"e1","active_skills":[],"skill_resources":[]}}"#,
+                "\n",
+                r#"{"type":"head","id":"e4"}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        let entries = tree(&path);
+        assert_eq!(entries.len(), 4);
+        assert_eq!(entries[0].parent, None);
+        assert_eq!(entries[1].parent.as_deref(), Some("e1"));
+        assert_eq!(entries[2].parent.as_deref(), Some("e1"));
+        assert_eq!(entries[2].label, "other branch");
+        assert!(entries[1].label.starts_with("Assistant:"));
+        assert_eq!(entries[3].label, "Compaction");
+        assert!(entries[3].head);
+        assert!(!entries[0].head);
+        std::fs::remove_dir_all(&directory).ok();
+    }
+}
