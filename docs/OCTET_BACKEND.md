@@ -146,7 +146,16 @@ Each stage leaves `main`-quality code; the pi backend stays until stage 5.
    compatibility docs, and the pi sections of the settings file. Feature-gate pi
    for one release if a transition period is wanted.
 
-## Decided here, still open
+## Decisions
+
+- **Tool permissions**: `EffectPolicy::Controlled`, with an approval card in the
+  transcript for workspace writes and every shell call. Chosen over
+  `UnsafeHost` (pi's behaviour, no gating) so the GUI shows what the agent is
+  about to do.
+- **pi's future**: hard cut, no feature flag left behind. The pi backend is
+  deleted with the last stage; the `octet` feature exists only while porting.
+
+## Still open
 
 - **Model backend switch is not reversible per user**: sessions written by octet
   are octet's format, so a user who switches cannot go back to pi in the same
