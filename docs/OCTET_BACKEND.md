@@ -1,0 +1,150 @@
+# The octet backend
+
+How Pi GPUI moves from driving the installed `pi` over RPC to embedding
+[octet](https://github.com/skaft-software/octet), its Rust agent. Written while
+starting `feat/agent-gui`; the spike it describes is `tests/octet_backend.rs`.
+This supersedes section 1 and 2 of [APP_PRINCIPLES.md](APP_PRINCIPLES.md) for the
+agent backend; the rest of that document still holds.
+
+## What octet is
+
+octet 0.10.7 is a Rust coding agent with a lot in common with pi: sessions as
+append-only JSONL, skills, subagents, tool use against a workspace, an extension
+API whose processes speak JSON-RPC, compaction, and a pi compatibility adapter
+for pi *extensions*. Its own session format is not pi's, and it imports no pi
+transcripts.
+
+Three crates matter:
+
+| Crate | Size | What it is |
+|---|---|---|
+| `octet-ai` | ~85k lines | providers, auth, model catalog, streaming, media, pricing |
+| `octet-agent` | ~184k lines | the agent loop: sessions, tools, extensions, effects, compaction, delegation, cache warming |
+| `octet-coding-agent` | ~341k lines | the product: TUI, slash commands, session catalog, login flows, install/update, and the NDJSON `octet-host` |
+
+Only the first two are libraries in practice. `octet_sdk` (the lib inside
+`octet-coding-agent`) exposes `run_cli()` (the TUI), `host::run_stdio()` (NDJSON
+protocol 1), `build_runtime()` and `provider::*`; everything else in the product
+layer is private. So "integrate octet" means **embed `octet-agent` + `octet-ai`
+and keep our own GUI product layer around them**, not link the CLI.
+
+The other supported embedding path is `octet-host`, a versioned NDJSON process
+boundary "for applications that cannot link Rust". It is a subset: it never
+starts executable extensions. We are a Rust app, so it is not the route taken
+here, but it is a useful fallback and a reference implementation of the same
+product wiring.
+
+## What the spike proves
+
+`tests/octet_backend.rs` links both crates and runs one turn:
+
+- builds a `Model` (`octet_ai::ModelSpec` + `Endpoint`) against a local
+  OpenAI-compatible SSE server,
+- creates an `octet_agent::Session` that octet persists itself,
+- wires `ExtensionHost` + `CoreTools`, `SandboxConfig`, `EffectBroker`,
+- calls `Agent::prompt(..)`, reads `Run` as a stream, and collects
+  `AgentEvent::OutputDelta { channel: OutputChannel::Text, .. }` into the answer,
+- asserts the session file octet wrote contains a durable `entry` record.
+
+The test passes. That settles the two questions the port depends on: octet's
+engine can live inside this binary, and a GUI can drive it through a plain event
+stream.
+
+## Cost of sharing the dependency graph
+
+octet pins several crates exactly (`flate2 = "=1.1.11"`, `image = "=0.25.10"`,
+`toml = "^1.1"`); gpui-fast pins its own near neighbours. Adding octet to a lock
+file pinned by earlier builds failed, and resolving needed one full
+`cargo update`, which moved ~100 crates inside their existing semver ranges.
+Consequences to keep in mind:
+
+- `Cargo.lock` changes broadly, not just by octet's own dependencies.
+- A future octet release may re-pin a shared crate to a version that fights
+  gpui-fast; check `cargo update -p <crate>` before assuming a bump is trivial.
+- The dependency is a git tag (`v0.10.7`) because nothing is published to
+  crates.io; `Cargo.lock` pins the commit. Bumping means editing the tag and
+  re-resolving.
+
+## Design
+
+```text
+GPUI (one thread)                     tokio runtime (own thread pool)
+  ChatView ── commands ─────────────►  Agent per open session
+     ▲                                 ├─ octet_ai::AiClient   (providers)
+     │ ChatEvent via AsyncApp          ├─ octet_agent::Session (durable JSONL)
+     └──── AgentEvent mapped ──────────└─ ExtensionHost (tools, extensions)
+```
+
+- **One runtime**, created at startup (`tokio::runtime::Builder::new_multi_thread`),
+  never inside a render. GPUI keeps the main thread.
+- **One `Agent` per open session**, owned by a `HashMap<SessionPath, AgentHandle>`
+  on the runtime thread. Sending and cancelling go through a channel, as
+  `ChatEvent` does today.
+- **Events**: `AgentEvent` drives the transcript. The parts we already render map
+  closely: `OutputDelta` (text vs reasoning), `ToolStarted`/`ToolFinished` (tool
+  rows), `TurnFinished` (message end, usage), compaction events, delegation
+  events (subagent rows), `ProviderRetry` (a retry badge pi could not give us).
+- **Sessions**: octet owns the file format
+  (`<session-dir>/<workspace-key>/<timestamp>-<suffix>.jsonl`, records `header`,
+  `entry`, `head`, `root_head`, `checkpoint`, `usage`, …). The sidebar, tree,
+  search and export move to it. `Session` has the tree and navigation API
+  (`TreeNavigationResult`), so `extensions/pi-gpui-bridge.ts` — a pi extension
+  that exists only because pi's RPC cannot navigate — is deleted.
+- **Permissions become real**: `octet_agent::EffectPolicy` defaults to
+  `Controlled`, where workspace mutation and every shell call need an exact
+  one-shot grant. That is a UX upgrade over pi (which the app never gated), and
+  it needs a decision: `Controlled` plus an approval card in the transcript, or
+  `UnsafeHost` to keep today's behaviour. Recommendation: `Controlled`.
+- **Models and auth** come from `octet_ai`: model catalog, provider auth, PR
+  discovery. The model picker reads octet's catalog instead of pi's
+  `models` RPC; context ring and cost come from octet's usage records (octet
+  prices tokens itself, including cache reads/writes).
+
+## What has to be ported, by area
+
+| Area | Today (pi) | After |
+|---|---|---|
+| `src/pi.rs` | find `pi`, version gate, spawn `--mode rpc` | gone: runtime + `Agent` construction, octet version reported from the crate |
+| `src/jsonl.rs`, chat transport | NDJSON over stdin/stdout | event stream from a task, `ChatEvent` from `AgentEvent` |
+| `src/sessions.rs`, `session_search.rs`, `chat/tree.rs` | pi's session JSONL and its `tree` RPC | octet session records, `Session` tree API |
+| slash commands | pi's `/compact`, `/tree`, `/fork`, `/model`… | octet-agent calls: compaction, tree navigation, fork, model swap |
+| `src/pi_updates.rs` | pi and extension updates | octet crate version check (no `pi update`), extension install via octet's extension packages |
+| `extensions/pi-gpui-bridge.ts` | session tree bridge | deleted |
+| usage ring | pi's usage events | octet `Usage`, `ContextBreakdown`, cost |
+| subagents | transcript links to other pi sessions | octet delegation events; subagent sessions in the same store |
+| permissions | none (pi decides) | `EffectBroker` grants with an approval card |
+| audio | not supported | octet input media (optional, later) |
+
+## Stages
+
+Each stage leaves `main`-quality code; the pi backend stays until stage 5.
+
+0. **Spike** (done): link `octet-agent`/`octet-ai`, drive one turn.
+   `tests/octet_backend.rs`, dev-dependencies only.
+1. **Runtime and model**: promote the deps to `[dependencies]`, start the runtime
+   at app launch, build a session and stream one turn into a throwaway view
+   behind `--backend octet`. No product surface removed yet.
+2. **Transcript**: map `AgentEvent` to the existing rows (text, reasoning, tools,
+   errors, usage), including cancellation and steering.
+3. **Sessions**: own the store (list, open, resume, rename, delete, tree, search),
+   replace pi JSONL readers, drop the bridge extension.
+4. **Product**: model picker from octet's catalog, provider sign-in, compaction
+   controls, permissions card, `/` commands that map to octet features.
+5. **Remove pi**: delete `src/pi.rs`, pi update checks, the pi RPC client, the
+   compatibility docs, and the pi sections of the settings file. Feature-gate pi
+   for one release if a transition period is wanted.
+
+## Decided here, still open
+
+- **Model backend switch is not reversible per user**: sessions written by octet
+  are octet's format, so a user who switches cannot go back to pi in the same
+  project with the app's history intact. Migration is one-way (`octet migrate pi`
+  imports pi sessions into octet, not the reverse).
+- **Extensions**: pi extensions can keep working through octet's pi-compat
+  adapter (Node 22.19+), or move to octet's JSON-RPC extension API. Our own
+  app plugins (`docs/PLUGINS.md`) are unaffected — they are a separate process
+  protocol owned by this app.
+- **Windows**: octet supports it; this app does not. Not a reason to change.
+- **Which octet release to track**: the tag is pinned per app release, like
+  `MIN_PI`/`TESTED_PI` today; the same compatibility machinery can be reused with
+  octet's version instead of pi's.
