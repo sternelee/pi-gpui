@@ -77,7 +77,10 @@ const KEY_CONTEXT: &str = "Chat";
 const MODEL_PICKER_CONTEXT: &str = "ModelPicker";
 const TREE_CONTEXT: &str = "SessionTree";
 const SLASH_CONTEXT: &str = "SlashMenu";
-const COMPOSER_PLACEHOLDER: &str = "Message pi…";
+/// The composer's hint; the agent's name follows the backend.
+fn composer_placeholder() -> String {
+    format!("Message {}…", crate::backend::name())
+}
 /// Ignore the chip click that arrives right after a click outside closed the picker.
 const PICKER_REOPEN_GUARD: Duration = Duration::from_millis(250);
 /// Upper bound of pi records applied per UI update, so a burst cannot hold
@@ -498,7 +501,8 @@ impl ChatView {
         plugins: Entity<PluginRegistry>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let composer = cx.new(|cx| TextInput::new(COMPOSER_PLACEHOLDER, cx).with_attachments());
+        let composer =
+            cx.new(|cx| TextInput::new(composer_placeholder(), cx).with_attachments());
         // The send button's state depends on the composer text.
         let composer_subscription = cx.observe(&composer, |this, composer, cx| {
             this.slash_highlight = 0;

@@ -1,4 +1,5 @@
 mod attachments;
+mod backend;
 #[cfg(all(debug_assertions, target_os = "macos"))]
 mod automation;
 mod chat;

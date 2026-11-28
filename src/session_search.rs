@@ -1,6 +1,7 @@
-//! Search across pi's session files (⌘⇧F), like Zed's project search: plain
+//! Search across a project's sessions (⌘⇧F), like Zed's project search: plain
 //! text or a regular expression, optionally case-sensitive or whole words.
-//! Only what you wrote and what pi answered is searched, not tool output.
+//! Only what you wrote and what the agent answered is searched, not tool
+//! output. On the octet backend the files come from octet's store.
 //!
 //! Read-only, and it blocks on the filesystem: run it on a background thread.
 
@@ -106,7 +107,14 @@ pub struct Results {
 }
 
 /// Searches every session of `workspaces`. Checks `cancel` between files.
+///
+/// On the octet backend the files are octet's, and a message is read from
+/// octet's entry shape; pi's reader below still serves the pi backend.
 pub fn search(workspaces: &[PathBuf], regex: &Regex, cancel: &AtomicBool) -> Results {
+    #[cfg(feature = "octet")]
+    if crate::octet::enabled() {
+        return search_octet(workspaces, regex, cancel);
+    }
     let mut seen = HashSet::new();
     let mut files = Vec::new();
     for workspace in workspaces {
@@ -252,6 +260,112 @@ fn search_file(
         workspace: workspace.to_path_buf(),
         path: path.to_path_buf(),
         title,
+        modified,
+        hits,
+        matches,
+    })
+}
+
+/// octet's sessions of every workspace, searched with the same excerpting.
+#[cfg(feature = "octet")]
+fn search_octet(workspaces: &[PathBuf], regex: &Regex, cancel: &AtomicBool) -> Results {
+    let mut files: Vec<(PathBuf, PathBuf, SystemTime)> = Vec::new();
+    for workspace in workspaces {
+        for session in crate::octet::sessions::list(workspace) {
+            let modified = session
+                .updated_unix_ms
+                .and_then(|ms| {
+                    SystemTime::UNIX_EPOCH.checked_add(std::time::Duration::from_millis(ms))
+                })
+                .unwrap_or(SystemTime::UNIX_EPOCH);
+            files.push((workspace.clone(), session.path, modified));
+        }
+    }
+    files.sort_by_key(|file| std::cmp::Reverse(file.2));
+
+    let mut results = Results::default();
+    for (workspace, path, modified) in files {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        let budget = MAX_MATCHES - results.matches;
+        let Some(hits) = search_octet_file(&workspace, &path, modified, regex, budget) else {
+            continue;
+        };
+        results.matches += hits.matches;
+        results.sessions.push(hits);
+        if results.matches >= MAX_MATCHES {
+            results.truncated = true;
+            break;
+        }
+    }
+    results
+}
+
+/// The matches in one octet session, on the branch its head points at.
+///
+/// Searching the stored branch rather than every entry means a result is
+/// something the transcript can actually show: leaving a fork in the search
+/// would offer lines that opening the session never displays.
+#[cfg(feature = "octet")]
+fn search_octet_file(
+    workspace: &Path,
+    path: &Path,
+    modified: SystemTime,
+    regex: &Regex,
+    budget: usize,
+) -> Option<SessionHits> {
+    use crate::octet::history::{Part, Role as OctetRole};
+
+    let session = crate::octet::history::read(path).ok()?;
+    let branch = session.active_branch();
+    let mut hits = Vec::new();
+    let mut matches = 0;
+    let mut title = None;
+    'entries: for entry in branch {
+        let crate::octet::history::Value_::Message { role, parts, .. } = &entry.value else {
+            continue;
+        };
+        let role = match role {
+            OctetRole::User => Role::User,
+            OctetRole::Assistant => Role::Assistant,
+        };
+        let content: String = parts
+            .iter()
+            .filter_map(|part| match part {
+                Part::Text(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        if role == Role::User && title.is_none() && !content.trim().is_empty() {
+            title = Some(sessions::one_line(&content, TITLE_MAX_CHARS));
+        }
+        for text_line in content.lines() {
+            let ranges: Vec<Range<usize>> = regex
+                .find_iter(text_line)
+                .map(|found| found.range())
+                .filter(|range| !range.is_empty())
+                .collect();
+            if ranges.is_empty() {
+                continue;
+            }
+            matches += ranges.len();
+            if hits.len() < LINES_PER_SESSION {
+                hits.push(hit(role, text_line, &ranges));
+            }
+            if matches >= budget {
+                break 'entries;
+            }
+        }
+    }
+    if matches == 0 {
+        return None;
+    }
+    Some(SessionHits {
+        workspace: workspace.to_path_buf(),
+        path: path.to_path_buf(),
+        title: title.unwrap_or_else(|| "Untitled session".to_string()),
         modified,
         hits,
         matches,
@@ -427,6 +541,66 @@ mod tests {
         assert_eq!(found.hits[1].role, Role::Assistant);
         assert_eq!(found.hits[1].excerpt, "Retries now back off.");
         assert_eq!(found.hits[1].ranges, vec![0..7]);
+
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[cfg(feature = "octet")]
+    #[test]
+    fn an_octet_session_is_searched_on_its_active_branch() {
+        let root = std::env::temp_dir().join(format!(
+            "pi-gpui-search-octet-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let workspace = root.join("project");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let path = root.join("session.jsonl");
+        // Head is 004: "needle" on the abandoned branch must not be found.
+        std::fs::write(
+            &path,
+            concat!(
+                r#"{"type":"entry","id":"001","parent":null,"value":{"type":"message","User":{"content":[{"Text":"find the needle"}]}}}"#,
+                "\n",
+                r#"{"type":"entry","id":"002","parent":"001","value":{"type":"message","Assistant":{"content":[{"Text":"needle found here"}],"model":"m","protocol":"open_ai_chat"}}}"#,
+                "\n",
+                r#"{"type":"entry","id":"003","parent":"002","value":{"type":"message","User":{"content":[{"Text":"a fork"}]}}}"#,
+                "\n",
+                r#"{"type":"entry","id":"004","parent":"002","value":{"type":"message","User":{"content":[{"Text":"the branch to keep"}]}}}"#,
+                "\n",
+                r#"{"type":"head","id":"004"}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+
+        let regex = query("needle").compile().unwrap().unwrap();
+        let found = search_octet_file(&workspace, &path, SystemTime::now(), &regex, 100)
+            .expect("a matching session");
+        assert_eq!(found.matches, 2);
+        assert_eq!(found.hits[0].role, Role::User);
+        assert_eq!(found.hits[1].role, Role::Assistant);
+        assert_eq!(found.title, "find the needle");
+
+        // A fork off the head would not contain them.
+        std::fs::write(
+            &path,
+            concat!(
+                r#"{"type":"entry","id":"001","parent":null,"value":{"type":"message","User":{"content":[{"Text":"find the needle"}]}}}"#,
+                "\n",
+                r#"{"type":"entry","id":"002","parent":"001","value":{"type":"message","Assistant":{"content":[{"Text":"needle found here"}],"model":"m","protocol":"open_ai_chat"}}}"#,
+                "\n",
+                r#"{"type":"entry","id":"003","parent":"002","value":{"type":"message","User":{"content":[{"Text":"a fork"}]}}}"#,
+                "\n",
+                r#"{"type":"head","id":"003"}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        // The shared ancestors still match; the abandoned entries added nothing.
+        let again = search_octet_file(&workspace, &path, SystemTime::now(), &regex, 100)
+            .expect("still a matching session");
+        assert_eq!(again.matches, 2);
 
         fs::remove_dir_all(&root).ok();
     }

@@ -489,10 +489,12 @@ impl HubView {
                             this.open_search_result(session_index, Some(hit_index), cx)
                         }))
                         .child(
-                            div().w(px(26.)).flex_none().pt(px(1.)).child(
+                            div().w(px(34.)).flex_none().pt(px(1.)).child(
                                 Label::new(match hit.role {
                                     Role::User => "you",
-                                    Role::Assistant => "pi",
+                                    // The agent's name follows the backend the
+                                    // session actually runs on.
+                                    Role::Assistant => crate::backend::name(),
                                 })
                                 .size(LabelSize::XSmall)
                                 .color(Color::Placeholder),
