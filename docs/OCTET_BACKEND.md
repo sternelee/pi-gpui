@@ -144,16 +144,18 @@ compiled behind `--no-default-features` until stage 5 deletes it.
    or *Denied*.
 4. **Product** (in progress):
    - done: model picker on octet's own catalog and default model (below); the
-     session catalog read from octet's store (`src/octet/sessions.rs`); octet's
-     CLI as a subprocess (`src/octet/cli.rs`), with `--octet-cli` as its
-     terminal stand-in until the panel exists.
-   - next, in order: the **session tree** (data is ready in
-     `sessions::tree()`, verified against a branched fixture; the overlay, ⌘⇧T
-     and `Session::checkout` are not wired), the **CLI output panel with the
-     sign-in / sign-out cards**, then extension install and `octet update` on
-     the same panel.
-   - later: compaction, usage and the context ring (`/cost`, `/status`), the
-     sidebar and search on octet's store, rename, `/fork`, `/clone`, custom
+     session catalog read from octet's store (`src/octet/sessions.rs`);
+     history and the **session tree** through `octet_agent::Session`
+     (`src/octet/history.rs`), with ⌘⇧T, Enter and ⌥Enter calling
+     `navigate_session_tree_with_summary`; resuming a session shows its
+     branch; **sign-in and sign-out** in the model picker, backed by the app's
+     own `credentials.json` and the process environment, with no `octet` CLI
+     involved (`src/octet/credentials.rs`).
+   - next, in order: **compaction** and the **usage / context ring** from
+     octet's own records, then the sidebar and search on octet's store, rename
+     and `/fork` / `/clone` through `Session`.
+   - later: extension install and `octet update` (the only flows left that
+     need a subprocess, since the crate exposes no library entry point), custom
      providers from octet's config, reasoning levels (`/thinking`).
 5. **Remove pi**: delete `src/pi.rs`, `pi_updates.rs`, the pi process path in
    `jsonl.rs`, the pi RPC branches in `chat.rs` (`get_state`, `get_messages`,
@@ -236,24 +238,28 @@ a format octet keeps private.
 Still open here: custom providers declared in octet's config, reasoning levels
 (`/thinking`), and the context ring, which needs octet's usage records.
 
-### The maintenance surface: octet's CLI as a subprocess
+### Sign-in without a second process
 
-`src/octet/cli.rs` builds the commands the GUI will offer and runs them with the
-user's own `octet` (`OCTET_EXECUTABLE`, else `octet` from `PATH`), keeping
-stdout and stderr for a panel to show:
+The app owns the provider key rather than shelling out to `octet --login`. A
+signed-in key is stored in `credentials.json` in the app's data folder (mode
+`0600`), and `credentials::apply` puts it into the process environment before
+any agent is built; at that point octet's own catalog and endpoints see it
+exactly as if the user had exported the variable. Nothing here reads or writes
+octet's private credential store, so a subscription signed in through
+`octet --login` keeps working: a variable that is already set wins.
 
-| Action | Command |
-|---|---|
-| Sign in | `octet --login <provider>` |
-| Sign out | `octet --logout <provider>` |
-| Install an extension | `octet extension install <spec>` |
-| Update the agent | `octet update` |
+The UI is the model picker (⌘⇧M): each provider heading in the list carries
+**Add key** when it has none and a check plus **Sign out** when it has one. Add
+key swaps the list for a masked field and Enter stores the key, re-reads the
+catalog so the provider's models show as available, and the next reload (⌘⇧R)
+builds its agent with the new environment. `models::credential` counts a stored
+key as configured even before `apply` has run, so the picker never calls a
+signed-in provider unconfigured.
 
-`--octet-cli login anthropic` runs one of them from the terminal today. The
-panel and its cards are the next step: one output surface reused by all four,
-started from the settings page and from the sign-in notice in the transcript,
-with a copy button for the command and a reload (⌘⇧R) after a change that
-matters to a running session.
+Extension installs and `octet update` are not wired. They belong to octet's
+product layer and the CRATE exposes no library entry point for them, so they
+would be a subprocess by necessity; the GUI has no panel for that yet, and no
+terminal stand-in is shipped.
 
 ### Session tree: the seam (checked against octet 0.10.7)
 
@@ -279,14 +285,17 @@ So the tree does not need a round trip the way pi's did (`extensions/pi-gpui-bri
 
 ## Still open
 
-- The **session tree**: data layer done (`sessions::tree()`), overlay, ⌘⇧T and
-  `Session::checkout` not wired; ⌘⇧T says so on an octet session.
+- The **session tree** is wired: the overlay reads the stored graph through
+  `history`, and Enter calls `navigate_session_tree_with_summary`. Fork from a
+  tree row (⌘Enter) still goes through pi's `fork` RPC and is refused on octet,
+  which has no fork command wired here yet.
 - **Compaction** (`/compact`, ⌘⇧C) and the **usage / context ring** (`/cost`,
   `/status`) still go through pi's RPC and are refused on octet.
 - The **sidebar and search** still read pi's session JSONL; the octet catalog
-  reader exists but is not shown.
-- **Sign-in, extension install, update**: the CLI seam exists
-  (`src/octet/cli.rs`); the output panel and its cards do not.
+  reader (`sessions::list`) exists but is not shown.
+- **Extension install and update**: no UI yet. Sign-in and sign-out are done
+  in the model picker; those two have no library entry point in the crate, so
+  they would need a subprocess and a panel to show its output.
 - The **bridge** (`src/octet/bridge.rs`) is a shim to be removed once rows are
   fed from octet events directly; until then a tool row can land before the
   assistant text that follows it.
