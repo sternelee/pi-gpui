@@ -659,7 +659,19 @@ impl ChatView {
 
     /// Renames the session through pi (`set_session_name`).
     pub fn rename(&mut self, name: &str) {
+        #[cfg(feature = "octet")]
+        if matches!(self.connection, Connection::Octet(_)) {
+            // octet has no session name in its store; the sidebar keeps it.
+            self.set_session_name(name.to_string());
+            return;
+        }
         self.send_all([json!({ "type": "set_session_name", "name": name })]);
+    }
+
+    /// Shows `name` as this session's title, without asking the backend: the
+    /// sidebar already stored the name it gave this session.
+    pub fn set_session_name(&mut self, name: String) {
+        self.session_name = Some(name);
     }
 
     pub fn workspace(&self) -> &Path {
@@ -2022,7 +2034,7 @@ impl ChatView {
             "name" if arguments.is_empty() => {
                 self.push_notice(Tone::Info, "Usage: /name <new session name>".to_string())
             }
-            "name" => self.send_all([json!({ "type": "set_session_name", "name": arguments })]),
+            "name" => self.rename(arguments),
             "session" => {
                 self.stats_notice = true;
                 self.request_stats();

@@ -4,7 +4,7 @@
 //! Every opened session owns its own pi process. Switching between them never
 //! stops work; closing the app closes stdin of each process.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -344,6 +344,9 @@ pub struct HubView {
     title_bar_drag_pending: bool,
     /// Hidden from the sidebar by the user (app state, pi's files untouched).
     hidden_sessions: HashSet<PathBuf>,
+    /// Names the user gave sessions that have no name of their own in the
+    /// store. octet records none, so the app keeps them here, keyed by file.
+    session_names: HashMap<PathBuf, String>,
     /// Workspaces whose hidden sessions are shown for now.
     show_hidden: HashSet<PathBuf>,
     session_menu: Option<SessionMenu>,
@@ -517,6 +520,7 @@ impl HubView {
             focus_active_chat: false,
             title_bar_drag_pending: false,
             hidden_sessions: HashSet::new(),
+            session_names: HashMap::new(),
             show_hidden: HashSet::new(),
             session_menu: None,
             app_menu: None,
@@ -567,6 +571,11 @@ impl HubView {
             .state_path
             .as_deref()
             .map(load_hidden_sessions)
+            .unwrap_or_default();
+        this.session_names = this
+            .state_path
+            .as_deref()
+            .map(load_session_names)
             .unwrap_or_default();
         if let Some(path) = initial_workspace {
             this.add_workspace(path.clone(), cx);
@@ -1674,6 +1683,11 @@ impl HubView {
             "expandDetails": cx.global::<DetailsExpanded>().expanded,
             "docks": self.docks.to_json(),
             "hiddenSessions": self.hidden_sessions.iter().collect::<Vec<_>>(),
+            "sessionNames": self
+                .session_names
+                .iter()
+                .map(|(file, name)| json!({ "file": file, "name": name }))
+                .collect::<Vec<_>>(),
             "workspaces": self.workspaces.iter().map(|entry| json!({
                 "path": entry.path,
                 "expanded": entry.expanded,
@@ -2570,9 +2584,16 @@ impl HubView {
                 .iter()
                 .find(|chat| chat.view.read(cx).session_file() == Some(summary.path.as_path()))
                 .map(|chat| chat.view.clone());
+            // A name the user gave wins: on octet it is the only place a name
+            // exists, and on pi it matches what pi itself stored.
             let title = open
                 .as_ref()
                 .map_or_else(|| summary.title.clone(), |view| view.read(cx).title());
+            let title = self
+                .session_names
+                .get(&summary.path)
+                .cloned()
+                .unwrap_or(title);
             let is_active = open.is_some() && open == self.active_chat;
             rows.push(SessionRow {
                 id: ElementId::Path(summary.path.as_path().into()),
@@ -2917,6 +2938,21 @@ impl HubView {
         let row = renaming.row;
         if name.is_empty() || name == row.title {
             return;
+        }
+        // octet records no session name, so the app keeps it: the row reads
+        // this map, and opening the session does not undo it.
+        #[cfg(feature = "octet")]
+        if crate::octet::enabled() {
+            if let Some(file) = row.file.clone() {
+                self.session_names.insert(file.clone(), name.clone());
+                self.save(cx);
+                self.load_sessions(&row.workspace, cx);
+                if let Some(view) = &row.open_chat {
+                    view.update(cx, |chat, _| chat.set_session_name(name.clone()));
+                }
+                cx.notify();
+                return;
+            }
         }
         if let Some(view) = &row.open_chat {
             view.update(cx, |chat, _| chat.rename(&name));
@@ -5099,6 +5135,27 @@ fn load_hidden_sessions(path: &Path) -> HashSet<PathBuf> {
                 paths
                     .iter()
                     .filter_map(|path| path.as_str().map(PathBuf::from))
+                    .collect()
+            })
+        })
+        .unwrap_or_default()
+}
+
+/// The names the user gave sessions, keyed by the session file.
+fn load_session_names(path: &Path) -> HashMap<PathBuf, String> {
+    fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .and_then(|state| {
+            state["sessionNames"].as_array().map(|names| {
+                names
+                    .iter()
+                    .filter_map(|entry| {
+                        Some((
+                            PathBuf::from(entry["file"].as_str()?),
+                            entry["name"].as_str()?.to_string(),
+                        ))
+                    })
                     .collect()
             })
         })
