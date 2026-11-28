@@ -160,14 +160,10 @@ compiled behind `--no-default-features` until stage 5 deletes it.
      it), **`/clone`** and a **fork from a tree row** through `Session::fork_to`.
      Also done: **reasoning levels** (`/thinking`), offered from each model's
      own capability and applied with `Agent::set_reasoning`.
+     Also done: **custom providers** from `~/.octet/credentials/custom.json`
+     (`src/octet/custom.rs`).
    - next, and only with a subprocess: **extension install** and
      **`octet update`** — the crate exposes no library entry point for either.
-   - not reachable from the libraries: **custom providers** from
-     `~/.octet/credentials/custom.json`. The registry reader lives in
-     `octet-coding-agent`'s private `auth::custom`, so a GUI that linked only
-     `octet-agent`/`octet-ai` cannot see those endpoints; a custom provider
-     means either that crate's private layer or a `custom.json` reader of our
-     own, which would duplicate a format octet owns.
 5. **Remove pi**: delete `src/pi.rs`, `pi_updates.rs`, the pi process path in
    `jsonl.rs`, the pi RPC branches in `chat.rs` (`get_state`, `get_messages`,
    `set_model`, `abort`, `get_session_stats`, tree, compaction),
@@ -249,6 +245,39 @@ a format octet keeps private.
 Still open here: custom providers declared in octet's config, reasoning levels
 (`/thinking`), and the context ring, which needs octet's usage records.
 
+### Custom providers
+
+octet's registry file, `~/.octet/credentials/custom.json`, is read here
+(`src/octet/custom.rs`) rather than through octet's own reader, which is private
+to `octet-coding-agent`. The file format is documented in octet's
+`docs/providers.md`, and the catalog types that result are public, so the file
+is decoded into a `CatalogConfig` and handed to `ModelCatalog::from_config`:
+octet-ai validates the entries exactly as octet does, and a registry this app
+accepts behaves the same in `octet`.
+
+What carries over:
+
+- **Endpoint ids** follow octet's scheme (`custom-provider-<len>-<key>`, and
+  `custom-openai` for the legacy single-provider file), so a model id means the
+  same thing in both frontends. Model ids are `custom/<provider>/<api name>`.
+- **The provider's label** is attached with `set_endpoint_label`, which is
+  where the picker's heading and the sign-in page get "Local Qwen" instead of
+  `custom-provider-5-local`.
+- **Reasoning**: a model's `reasoning_values` become its exact selectors. The
+  control is read from the values — `none`/`default`/`on` describe a toggle,
+  `low`..`max` an effort range — because a capability whose control disagrees
+  with its own list is rejected.
+- **A key** comes from `auth.bearer_env` or `api_key_env`, named in the picker
+  and fillable through the sign-in page like a built-in provider's. A literal
+  `api_key` in the file is not copied into the environment; it maps to
+  `OCTET_CUSTOM_API_KEY`, which the sign-in page fills instead.
+- **The built-in catalog** is merged in, so a session can move between a custom
+  model and a built-in one through the same catalog.
+
+Not carried over: `auto_discover`. Discovery is a network call at startup, and
+only the models a provider declares are offered — the registry is treated as
+the source of truth, which is also what `auto_discover: false` means to octet.
+
 ### Sign-in without a second process
 
 The app owns the provider key rather than shelling out to `octet --login`. A
@@ -300,9 +329,6 @@ So the tree does not need a round trip the way pi's did (`extensions/pi-gpui-bri
   tree, compaction, usage, the sidebar, search, rename, fork/clone and
   reasoning levels are all on octet. Those two have no library entry point in
   the crate, so they would need a subprocess and a panel to show its output.
-- **Custom providers** from `~/.octet/credentials/custom.json`: the registry
-  reader is in `octet-coding-agent`'s private layer, so the endpoints are not
-  visible to a build that links only `octet-agent`/`octet-ai`.
 - The **usage panel** shows octet's totals but not the per-turn cache and plan
   details pi's bridge used to publish; those come from octet's provider
   headers, which are not read yet.
