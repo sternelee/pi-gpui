@@ -21,7 +21,17 @@ use serde_json::Value;
 
 use crate::pi::Version;
 
-pub const REPOSITORY: &str = "bytesbay/pi-gpui";
+/// The GitHub repository this build updates from and links to its About page.
+///
+/// Baked in by `build.rs` from the checkout's `origin` remote (or
+/// `PI_GPUI_REPOSITORY`), so a fork updates from its own releases instead of
+/// quietly installing the upstream's builds over itself.
+pub const REPOSITORY: &str = env!("PI_GPUI_REPOSITORY");
+
+/// The repository's page, for the About links.
+pub fn repository_url() -> String {
+    format!("https://github.com/{REPOSITORY}")
+}
 const BUNDLE_ID: &str = "dev.pi-gpui.app";
 const FIRST_CHECK_DELAY: Duration = Duration::from_secs(15);
 const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
@@ -597,6 +607,37 @@ fn shell_quote(path: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_repository_comes_from_the_build_not_a_constant() {
+        // build.rs reads it from `origin`, so a fork checks its own releases.
+        // The fallback is what an unreachable remote yields; either way the
+        // value has to be a plain `owner/repo`, since it goes into an API URL.
+        assert_eq!(REPOSITORY.matches('/').count(), 1, "{REPOSITORY}");
+        assert!(!REPOSITORY.contains("://"), "{REPOSITORY}");
+        assert!(!REPOSITORY.ends_with(".git"), "{REPOSITORY}");
+        assert_eq!(
+            repository_url(),
+            format!("https://github.com/{REPOSITORY}")
+        );
+        // The value has to be this checkout's own repository: anything else
+        // would send the update check to somebody else's releases. Comparing
+        // with `origin` keeps the test true in a fork too.
+        if let Some(origin) = std::process::Command::new("git")
+            .args(["config", "--get", "remote.origin.url"])
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .and_then(|output| String::from_utf8(output.stdout).ok())
+        {
+            let origin = origin.trim();
+            if let Some((_, rest)) = origin.rsplit_once("github.com") {
+                let path = rest.trim_start_matches([':', '/']);
+                let path = path.strip_suffix(".git").unwrap_or(path);
+                assert_eq!(REPOSITORY, path, "origin is {origin}");
+            }
+        }
+    }
+
     use super::*;
     use serde_json::json;
 
