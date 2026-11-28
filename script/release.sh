@@ -18,4 +18,18 @@ if git rev-parse "v$version" >/dev/null 2>&1; then
 fi
 git tag -a "v$version" -m "Pi GPUI $version"
 git push origin HEAD "v$version"
-echo "Pushed v$version. Follow the build: https://github.com/bytesbay/pi-gpui/actions"
+
+# Say where this repository's build runs, not the upstream's: `origin` is what
+# the app itself updates from (build.rs reads the same remote).
+remote=$(git config --get remote.origin.url || true)
+case "$remote" in
+    *github.com[:/]*)
+        slug=${remote##*github.com}
+        slug=${slug#[:/]}
+        slug=${slug%.git}
+        echo "Pushed v$version. Follow the build: https://github.com/$slug/actions"
+        ;;
+    *)
+        echo "Pushed v$version."
+        ;;
+esac
