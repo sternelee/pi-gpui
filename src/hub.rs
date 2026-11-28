@@ -1003,7 +1003,7 @@ impl HubView {
         let path = workspace.to_path_buf();
         let listing = cx.background_spawn({
             let path = path.clone();
-            async move { sessions::list_sessions(&path, SESSIONS_PER_WORKSPACE) }
+            async move { sessions::list_for_sidebar(&path, SESSIONS_PER_WORKSPACE) }
         });
         let task = cx.spawn(async move |this, cx| {
             let summaries = listing.await;
@@ -3128,6 +3128,25 @@ impl HubView {
             if let Some(entry) = self.entry_mut(&row.workspace) {
                 entry.chats.retain(|chat| &chat.view != view);
             }
+        }
+        // octet keeps its own `.trash` beside the session, which is where its
+        // own delete puts a file; a pi session still goes to the system Trash.
+        #[cfg(feature = "octet")]
+        if crate::octet::enabled() && crate::octet::sessions::owns(&file) {
+            match crate::octet::sessions::trash(&file) {
+                Ok(_) => {
+                    self.hidden_sessions.remove(&file);
+                    self.save(cx);
+                }
+                Err(error) => {
+                    self.notice = Some((
+                        format!("Could not delete the session: {error}"),
+                        Color::Warning,
+                    ));
+                    cx.notify();
+                }
+            }
+            return;
         }
         match platform::move_to_trash(&file) {
             Ok(()) => {

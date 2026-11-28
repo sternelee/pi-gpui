@@ -69,6 +69,10 @@ pub fn list(workspace: &Path) -> Vec<SessionSummary> {
 }
 
 /// Reads one session file. Only the fields the sidebar shows are used.
+///
+/// A file with no entries yet is `None`: octet creates the session file before
+/// the first message is appended, and a row with a timestamp for a title is
+/// noise in the sidebar.
 pub fn summary(path: &Path) -> Option<SessionSummary> {
     let text = std::fs::read_to_string(path).ok()?;
     let mut entries = 0;
@@ -100,11 +104,11 @@ pub fn summary(path: &Path) -> Option<SessionSummary> {
             title = user_text(value);
         }
     }
-    let title = title.unwrap_or_else(|| {
-        path.file_stem()
-            .map(|stem| stem.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "Untitled session".to_string())
-    });
+    // Only messages count: a header alone is a session octet has not used.
+    if entries == 0 {
+        return None;
+    }
+    let title = title.unwrap_or_else(|| "Untitled session".to_string());
     Some(SessionSummary {
         path: path.to_path_buf(),
         title,
@@ -136,8 +140,19 @@ fn user_text(value: &Value) -> Option<String> {
     })
 }
 
+/// Whether `file` lives in octet's store, i.e. the session is octet's to
+/// delete and not pi's.
+pub fn owns(file: &Path) -> bool {
+    let Ok(root) = root().canonicalize() else {
+        return false;
+    };
+    let Ok(file) = file.canonicalize() else {
+        return false;
+    };
+    file.starts_with(root)
+}
+
 /// Moves a session to the store's `.trash/`, where octet's own delete puts it.
-#[allow(dead_code, reason = "the sidebar's delete uses it once it is wired")]
 pub fn trash(path: &Path) -> std::io::Result<PathBuf> {
     let directory = path
         .parent()
@@ -207,6 +222,27 @@ mod tests {
         let moved = trash(&path).unwrap();
         assert!(!path.exists());
         assert!(moved.starts_with(directory.join(".trash")));
+        std::fs::remove_dir_all(&directory).ok();
+    }
+
+    #[test]
+    fn a_session_octet_created_but_never_used_is_not_a_row() {
+        let directory = std::env::temp_dir().join(format!(
+            "pi-gpui-octet-empty-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let empty = directory.join("1-empty.jsonl");
+        // octet creates the file, then the header, before any message.
+        std::fs::write(&empty, "").unwrap();
+        assert!(summary(&empty).is_none());
+        std::fs::write(
+            &empty,
+            r#"{"type":"header","header":{"id":"x","cwd":"/x","timestamp_unix_ms":10}}"#,
+        )
+        .unwrap();
+        assert!(summary(&empty).is_none());
         std::fs::remove_dir_all(&directory).ok();
     }
 }

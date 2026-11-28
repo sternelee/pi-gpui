@@ -1113,7 +1113,7 @@ impl ChatView {
                     }
                     // A compaction record is in the store now; the summary row
                     // comes from reading the branch again, not from the event.
-                    crate::octet::OctetEvent::Compacted { .. } => {
+                    crate::octet::OctetEvent::Compacted => {
                         this.update(cx, |this, cx| {
                             this.compacting = false;
                             this.reload_octet_transcript(cx);

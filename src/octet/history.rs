@@ -266,18 +266,6 @@ pub struct Totals {
     pub cost_microdollars: Option<u64>,
 }
 
-/// Sums the usage records octet kept for this session and asks the store how
-/// big the next request would be.
-///
-/// The context figure comes from `Session::context`, i.e. the active branch
-/// after compaction, which is what the model would actually see; the token
-/// totals come from the usage records, one per provider call.
-pub fn usage(path: &Path) -> Result<Totals, String> {
-    let session = Session::open_read_only(path)
-        .map_err(|error| format!("could not read {}: {error}", path.display()))?;
-    Ok(usage_of(&session))
-}
-
 fn usage_of(session: &Session) -> Totals {
     let mut usage = Totals::default();
     for record in session.usage_records() {

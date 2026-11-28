@@ -23,6 +23,41 @@ pub struct SessionSummary {
     pub modified: SystemTime,
 }
 
+/// The sidebar's list. On the octet backend it comes from octet's own store;
+/// pi's files are still listed when `PI_GPUI_BACKEND=pi` selects that backend,
+/// and the plugin API reads pi's list directly.
+pub fn list_for_sidebar(workspace: &Path, limit: usize) -> Vec<SessionSummary> {
+    #[cfg(feature = "octet")]
+    if crate::octet::enabled() {
+        return octet_summaries(workspace, limit);
+    }
+    list_sessions(workspace, limit)
+}
+
+/// octet's sessions as sidebar rows. The store records no file mtime the
+/// sidebar can sort by, so the last entry's timestamp stands in for it; a
+/// session octet wrote but never appended to keeps the file's mtime.
+#[cfg(feature = "octet")]
+fn octet_summaries(workspace: &Path, limit: usize) -> Vec<SessionSummary> {
+    crate::octet::sessions::list(workspace)
+        .into_iter()
+        .take(limit)
+        .filter_map(|session| {
+            let fallback = fs::metadata(&session.path)
+                .and_then(|metadata| metadata.modified())
+                .unwrap_or(SystemTime::UNIX_EPOCH);
+            Some(SessionSummary {
+                modified: session
+                    .updated_unix_ms
+                    .and_then(|ms| SystemTime::UNIX_EPOCH.checked_add(Duration::from_millis(ms)))
+                    .unwrap_or(fallback),
+                path: session.path,
+                title: session.title,
+            })
+        })
+        .collect()
+}
+
 /// The most recently modified sessions whose header `cwd` is `workspace`.
 /// Sessions without a user message and without a name are skipped: pi creates
 /// them, but there is nothing to resume.

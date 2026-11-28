@@ -131,13 +131,7 @@ pub fn start(config: SessionConfig) -> (SessionHandle, UnboundedReceiver<OctetEv
                         )
                         .await;
                     match result {
-                        Ok(compaction) => report(
-                            &mut events,
-                            OctetEvent::Compacted {
-                                summary: compaction.summary,
-                                cost_microdollars: compaction.cost_microdollars,
-                            },
-                        ),
+                        Ok(_) => report(&mut events, OctetEvent::Compacted),
                         Err(error) => report(
                             &mut events,
                             OctetEvent::Failed(format!("could not compact: {error}")),

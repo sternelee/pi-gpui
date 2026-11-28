@@ -85,11 +85,9 @@ pub enum OctetEvent {
     TreeMoved {
         editor_text: Option<String>,
     },
-    /// Older history was replaced by a summary octet wrote and stored.
-    Compacted {
-        summary: String,
-        cost_microdollars: Option<u64>,
-    },
+    /// Older history was replaced by a summary octet wrote and stored. The
+    /// summary itself is read back from the store with the transcript.
+    Compacted,
     /// The session's token totals and the next request's size.
     Usage(history::Totals),
     /// A tool wants this exact effect approved by the user.
@@ -292,7 +290,7 @@ pub fn debug_turn(prompt: String) {
             OctetEvent::ToolFinished { .. }
             | OctetEvent::TurnFinished
             | OctetEvent::TreeMoved { .. }
-            | OctetEvent::Compacted { .. }
+            | OctetEvent::Compacted
             | OctetEvent::Usage(_) => {}
         }
     }
