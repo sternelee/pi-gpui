@@ -156,10 +156,18 @@ compiled behind `--no-default-features` until stage 5 deletes it.
      the session's usage records and `request_context_breakdown`, the
      **sidebar** listing octet's sessions, and **session search** (⌘⇧F) over
      each session's active branch.
-   - next, in order: rename and `/fork` / `/clone` through `Session`, then
-     custom providers from octet's config and reasoning levels (`/thinking`).
-   - later: extension install and `octet update` (the only flows left that
-     need a subprocess, since the crate exposes no library entry point).
+     Also done: **rename** (a name octet's store cannot hold, so the app keeps
+     it), **`/clone`** and a **fork from a tree row** through `Session::fork_to`.
+     Also done: **reasoning levels** (`/thinking`), offered from each model's
+     own capability and applied with `Agent::set_reasoning`.
+   - next, and only with a subprocess: **extension install** and
+     **`octet update`** — the crate exposes no library entry point for either.
+   - not reachable from the libraries: **custom providers** from
+     `~/.octet/credentials/custom.json`. The registry reader lives in
+     `octet-coding-agent`'s private `auth::custom`, so a GUI that linked only
+     `octet-agent`/`octet-ai` cannot see those endpoints; a custom provider
+     means either that crate's private layer or a `custom.json` reader of our
+     own, which would duplicate a format octet owns.
 5. **Remove pi**: delete `src/pi.rs`, `pi_updates.rs`, the pi process path in
    `jsonl.rs`, the pi RPC branches in `chat.rs` (`get_state`, `get_messages`,
    `set_model`, `abort`, `get_session_stats`, tree, compaction),
@@ -288,25 +296,23 @@ So the tree does not need a round trip the way pi's did (`extensions/pi-gpui-bri
 
 ## Still open
 
-- The **session tree** is wired: the overlay reads the stored graph through
-  `history`, and Enter calls `navigate_session_tree_with_summary`. Fork from a
-  tree row (⌘Enter) still goes through pi's `fork` RPC and is refused on octet,
-  which has no fork command wired here yet.
-- **Compaction** (`/compact`, ⌘⇧C) and the **usage / context ring** (`/cost`,
-  `/status`) still go through pi's RPC and are refused on octet.
-- **Rename**, **`/fork`** and **`/clone`** still go through pi's RPC and are
-  refused on an octet session; octet's `Session` has the fork and label APIs
-  but the UI paths are not wired.
-- **Extension install and update**: no UI yet. Sign-in and sign-out are done
-  in the model picker; those two have no library entry point in the crate, so
-  they would need a subprocess and a panel to show its output.
+- **Extension install and update**: no UI yet. Sign-in, sign-out, the session
+  tree, compaction, usage, the sidebar, search, rename, fork/clone and
+  reasoning levels are all on octet. Those two have no library entry point in
+  the crate, so they would need a subprocess and a panel to show its output.
+- **Custom providers** from `~/.octet/credentials/custom.json`: the registry
+  reader is in `octet-coding-agent`'s private layer, so the endpoints are not
+  visible to a build that links only `octet-agent`/`octet-ai`.
+- The **usage panel** shows octet's totals but not the per-turn cache and plan
+  details pi's bridge used to publish; those come from octet's provider
+  headers, which are not read yet.
 - The **bridge** (`src/octet/bridge.rs`) is a shim to be removed once rows are
   fed from octet events directly; until then a tool row can land before the
   assistant text that follows it.
-- **Custom providers** declared in octet's config and **reasoning levels** are
-  not read yet.
 - Model switching restarts the agent on the same session file, because octet
   builds its agent with a model and exposes no swap.
+- **Renaming** is the app's own name, kept in its state file: octet's store has
+  no session name, so another octet frontend will not see it.
 
 ## Testing notes
 
