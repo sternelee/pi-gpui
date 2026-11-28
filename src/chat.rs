@@ -1067,26 +1067,96 @@ impl ChatView {
         self._events_task = cx.spawn(async move |this, cx| {
             let mut bridge = crate::octet::bridge::Bridge::default();
             while let Some(event) = events.next().await {
-                if let crate::octet::OctetEvent::Approval(request) = event {
-                    this.update(cx, |this, cx| this.show_approval(request, cx))
-                        .ok();
-                    continue;
-                }
-                let records = bridge.records(&event);
-                if records.is_empty() {
-                    continue;
-                }
-                let batch = records.into_iter().map(JsonlMessage::Record).collect();
-                if this
-                    .update(cx, |this, cx| this.apply_batch(batch, cx))
-                    .is_err()
-                {
-                    return;
+                match event {
+                    crate::octet::OctetEvent::Approval(request) => {
+                        this.update(cx, |this, cx| this.show_approval(request, cx))
+                            .ok();
+                        continue;
+                    }
+                    // The head moved: the transcript on screen is the old
+                    // branch. Read the store again and reopen the composer on
+                    // the message that was selected.
+                    crate::octet::OctetEvent::TreeMoved { editor_text } => {
+                        if this
+                            .update(cx, |this, cx| {
+                                this.navigating = None;
+                                if let Some(text) = editor_text {
+                                    this.composer
+                                        .update(cx, |composer, cx| composer.set_text(text, cx));
+                                }
+                                this.reload_octet_transcript(cx);
+                            })
+                            .is_err()
+                        {
+                            return;
+                        }
+                        continue;
+                    }
+                    event => {
+                        let records = bridge.records(&event);
+                        if records.is_empty() {
+                            continue;
+                        }
+                        let batch = records.into_iter().map(JsonlMessage::Record).collect();
+                        if this
+                            .update(cx, |this, cx| this.apply_batch(batch, cx))
+                            .is_err()
+                        {
+                            return;
+                        }
+                    }
                 }
             }
         });
+        if self.rows.is_empty() && self.session_file.is_some() {
+            self.reload_octet_transcript(cx);
+        }
         cx.emit(ChatEvent::Changed);
         cx.notify();
+    }
+
+    /// Reads the session file the agent runs on and shows its active branch.
+    /// Also the reload after the tree's head moved, so it is the only place
+    /// that decides how a stored octet conversation becomes rows.
+    #[cfg(feature = "octet")]
+    fn reload_octet_transcript(&mut self, cx: &mut Context<Self>) {
+        let Some(file) = self.session_file.clone() else {
+            return;
+        };
+        self.loading_history = true;
+        self.needs_list_reset = true;
+        let read = cx.background_spawn(async move { crate::octet::history::read(&file) });
+        cx.spawn(async move |this, cx| {
+            let read = read.await;
+            this.update(cx, |this, cx| {
+                this.loading_history = false;
+                this.needs_list_reset = true;
+                match read {
+                    Ok(view) => {
+                        let rules = this.plugins.read(cx).session_link_rules().to_vec();
+                        let branch = view.active_branch();
+                        let mut rows = octet_history_rows(&branch, &rules);
+                        // Notices that arrived during startup stay after the history.
+                        rows.append(&mut this.rows);
+                        this.rows = rows;
+                        this.tool_rows.clear();
+                        this.active_assistant = None;
+                        this.markdown_cache.clear();
+                        this.history_loaded = true;
+                    }
+                    // A brand-new session has no file yet: nothing to show, and
+                    // no error either. Anything else is worth saying.
+                    Err(error) if !error.contains("No such file") => {
+                        this.push_notice(Tone::Error, error)
+                    }
+                    Err(_) => this.history_loaded = true,
+                }
+                this.sync_list(0, Vec::new());
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Sends a prompt to the octet session.
@@ -2024,8 +2094,57 @@ impl ChatView {
             scroll_to_selected: false,
             focus,
         });
+        #[cfg(feature = "octet")]
+        if matches!(self.connection, Connection::Octet(_)) {
+            self.load_octet_tree(cx);
+            cx.notify();
+            return;
+        }
         self.send_all([json!({ "type": "get_entries" })]);
         cx.notify();
+    }
+
+    /// Fills the open tree from the stored octet session. The graph comes from
+    /// octet's own store, so it is the same one the agent will navigate.
+    #[cfg(feature = "octet")]
+    fn load_octet_tree(&mut self, cx: &mut Context<Self>) {
+        let Some(file) = self.session_file.clone() else {
+            if let Some(view) = &mut self.tree {
+                view.lines = Some(Vec::new());
+            }
+            return;
+        };
+        let read = cx.background_spawn(async move { crate::octet::history::read(&file) });
+        cx.spawn(async move |this, cx| {
+            let read = read.await;
+            this.update(cx, |this, cx| {
+                let Some(tree_view) = &mut this.tree else {
+                    return;
+                };
+                match read {
+                    Ok(session) => {
+                        let (lines, current) = tree::from_session(
+                            &session.entries,
+                            &session.labels,
+                            session.head.as_deref(),
+                        );
+                        tree_view.selected = current.unwrap_or(lines.len().saturating_sub(1));
+                        tree_view.lines = Some(lines);
+                        tree_view.scroll_to_selected = true;
+                    }
+                    Err(error) if error.contains("No such file") => {
+                        tree_view.lines = Some(Vec::new())
+                    }
+                    Err(error) => {
+                        tree_view.lines = Some(Vec::new());
+                        this.push_notice(Tone::Error, error);
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn close_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2134,6 +2253,25 @@ impl ChatView {
             return;
         }
         let previous_len = self.rows.len();
+        #[cfg(feature = "octet")]
+        if let Connection::Octet(handle) = &self.connection {
+            // octet owns both the graph and the move: the head changes in the
+            // store, and `TreeMoved` reloads the transcript from it.
+            if !self.can_fork() {
+                self.push_notice(
+                    Tone::Info,
+                    "Wait until octet is idle, then move in the tree.".to_string(),
+                );
+            } else {
+                match handle.navigate(line.id.clone(), summarize) {
+                    Ok(()) => self.navigating = Some((line.id.clone(), None)),
+                    Err(error) => self.push_notice(Tone::Error, error),
+                }
+            }
+            self.sync_list(previous_len, Vec::new());
+            self.close_tree(window, cx);
+            return;
+        }
         if !self.can_fork() {
             self.push_notice(
                 Tone::Info,
@@ -3970,6 +4108,145 @@ fn format_time(at: i64, full: bool) -> String {
     } else {
         format!("{} {month} {year} {time}", tm.tm_mday)
     }
+}
+
+/// Rebuilds rows from a stored octet session's active branch. The parts of a
+/// message become rows the same way a live turn's events do: text and
+/// reasoning into an assistant row, calls into tool rows completed by the
+/// matching result, compactions and branch summaries into summary rows.
+#[cfg(feature = "octet")]
+fn octet_history_rows(
+    branch: &[&crate::octet::history::Entry_],
+    link_rules: &[SessionLinkRule],
+) -> Vec<Row> {
+    use crate::octet::history::{Part, Role, Value_};
+
+    let mut rows = Vec::new();
+    let mut tool_rows: HashMap<String, usize> = HashMap::new();
+    for entry in branch {
+        match &entry.value {
+            Value_::Message { role, parts, .. } => {
+                let mut text = Vec::new();
+                let mut thinking = Vec::new();
+                for part in parts {
+                    match part {
+                        Part::Text(body) => {
+                            if !body.trim().is_empty() {
+                                text.push(body.clone());
+                            }
+                        }
+                        Part::Reasoning(thought) => thinking.push(thought.clone()),
+                        Part::Media => {}
+                        Part::ToolCall { id, name, args } => {
+                            rows.push(Row::Tool {
+                                links: session_links::collect(link_rules, name, args, &Value::Null),
+                                name: name.clone(),
+                                detail: tool_detail(args),
+                                status: ToolStatus::Running,
+                                output: String::new(),
+                                images: Vec::new(),
+                                expanded: None,
+                                view: None,
+                                log: ToolLog::default(),
+                            });
+                            tool_rows.insert(id.clone(), rows.len() - 1);
+                        }
+                        Part::ToolResult { .. } => {}
+                    }
+                }
+                if !text.is_empty() || !thinking.is_empty() {
+                    let text = text.join("\n\n");
+                    rows.push(match role {
+                        Role::User => Row::User {
+                            at: entry.at_unix_ms.map(|at| at as i64),
+                            images: Picture::of_message(&Value::Null, &text),
+                            text: SharedString::from(text),
+                            steering: false,
+                        },
+                        Role::Assistant => Row::Assistant {
+                            at: entry.at_unix_ms.map(|at| at as i64),
+                            text,
+                            thinking,
+                            streaming: false,
+                            error: None,
+                            thought_overrides: BTreeMap::new(),
+                        },
+                    });
+                }
+                // Tool results come on the user message that follows the call.
+                for part in parts {
+                    let Part::ToolResult {
+                        id,
+                        name,
+                        text,
+                        is_error,
+                    } = part
+                    else {
+                        continue;
+                    };
+                    let Some(index) = tool_rows.get(id).copied() else {
+                        continue;
+                    };
+                    let Some(Row::Tool {
+                        name: tool_name,
+                        status,
+                        output,
+                        log,
+                        links,
+                        ..
+                    }) = rows.get_mut(index)
+                    else {
+                        continue;
+                    };
+                    let tool_name = name.clone().unwrap_or_else(|| tool_name.clone());
+                    for link in
+                        session_links::collect(link_rules, &tool_name, &Value::Null, &Value::Null)
+                    {
+                        if !links.contains(&link) {
+                            links.push(link);
+                        }
+                    }
+                    *output = if is_shell(&tool_name) {
+                        tail_lines(text)
+                    } else {
+                        preview_lines(text)
+                    };
+                    log.text = Arc::from(text.as_str());
+                    *status = if *is_error {
+                        ToolStatus::Failed
+                    } else {
+                        ToolStatus::Done
+                    };
+                }
+            }
+            Value_::Compaction { summary } => rows.push(Row::Summary {
+                kind: SummaryKind::Compaction,
+                state: SummaryState::Done,
+                summary: summary.clone(),
+                tokens_before: None,
+                tokens_after: None,
+                expanded: false,
+            }),
+            Value_::BranchSummary { summary } => rows.push(Row::Summary {
+                kind: SummaryKind::Branch,
+                state: SummaryState::Done,
+                summary: summary.clone(),
+                tokens_before: None,
+                tokens_after: None,
+                expanded: false,
+            }),
+            Value_::Marker => {}
+        }
+    }
+    // A call without a result was interrupted; do not show it as still running.
+    for row in &mut rows {
+        if let Row::Tool { status, .. } = row
+            && *status == ToolStatus::Running
+        {
+            *status = ToolStatus::Failed;
+        }
+    }
+    rows
 }
 
 /// Rebuilds rows from `get_messages`. Tool calls come from the assistant's

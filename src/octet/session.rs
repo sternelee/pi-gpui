@@ -18,6 +18,9 @@ enum Command {
     /// Injected into the running turn at its next safe point.
     Steer(String),
     Cancel,
+    /// Moves the session's head to a stored entry, optionally summarizing the
+    /// branch being left.
+    Navigate { id: String, summarize: bool },
 }
 
 /// A handle to a running octet session. Cloning is cheap; dropping the last
@@ -40,6 +43,14 @@ impl SessionHandle {
     /// the session is paired and durably settled, as with an abort.
     pub fn cancel(&self) -> Result<(), String> {
         self.send(Command::Cancel)
+    }
+
+    /// Moves the head to `id`; a user message there returns to the composer.
+    pub fn navigate(&self, id: impl Into<String>, summarize: bool) -> Result<(), String> {
+        self.send(Command::Navigate {
+            id: id.into(),
+            summarize,
+        })
     }
 
     fn send(&self, command: Command) -> Result<(), String> {
@@ -87,6 +98,30 @@ pub fn start(config: SessionConfig) -> (SessionHandle, UnboundedReceiver<OctetEv
                 Command::Steer(prompt) => prompt,
                 // Nothing is running: a cancel is a no-op.
                 Command::Cancel => continue,
+                Command::Navigate { id, summarize } => {
+                    let result = agent
+                        .navigate_session_tree_with_summary(
+                            octet_agent::EntryId(id),
+                            summarize,
+                            None,
+                            octet_agent::CancellationToken::default(),
+                            |_| {},
+                        )
+                        .await;
+                    match result {
+                        Ok(navigation) => report(
+                            &mut events,
+                            OctetEvent::TreeMoved {
+                                editor_text: navigation.editor_text,
+                            },
+                        ),
+                        Err(error) => report(
+                            &mut events,
+                            OctetEvent::Failed(format!("could not move in the tree: {error}")),
+                        ),
+                    }
+                    continue;
+                }
             };
             let mut run = match agent.prompt(prompt).await {
                 Ok(run) => run,
@@ -126,6 +161,17 @@ pub fn start(config: SessionConfig) -> (SessionHandle, UnboundedReceiver<OctetEv
                                     "could not steer: {error}"
                                 )));
                             }
+                        }
+                        // Moving the head mid-turn would strand the running
+                        // run; the UI only offers it when idle, and says so if
+                        // it slips through.
+                        Some(Command::Navigate { .. }) => {
+                            report(
+                                &mut events,
+                                OctetEvent::Failed(
+                                    "Wait until octet is idle, then move in the tree.".to_string(),
+                                ),
+                            );
                         }
                     },
                 }

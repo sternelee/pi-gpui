@@ -96,9 +96,7 @@ pub(super) fn flatten(data: &Value) -> (Vec<TreeLine>, Option<usize>) {
         cursor = parents.get(id).copied().flatten();
     }
 
-    let mut nodes = Vec::new();
-    let mut index: HashMap<&str, usize> = HashMap::new();
-    let mut entry_parents = Vec::new();
+    let mut visible = Vec::new();
     for entry in entries {
         let Some(id) = entry["id"].as_str() else {
             continue;
@@ -106,17 +104,120 @@ pub(super) fn flatten(data: &Value) -> (Vec<TreeLine>, Option<usize>) {
         let Some((kind, text)) = describe(entry) else {
             continue;
         };
-        index.insert(id, nodes.len());
-        entry_parents.push(parents.get(id).copied().flatten());
-        nodes.push(Visible {
+        visible.push(Node {
             id: id.to_string(),
             kind,
             text,
             label: labels.get(id).map(|label| label.to_string()),
             active: active.contains(id),
+        });
+    }
+    let parents: HashMap<String, Option<String>> = parents
+        .into_iter()
+        .map(|(id, parent)| (id.to_string(), parent.map(str::to_string)))
+        .collect();
+    layout(visible, &parents)
+}
+
+/// Flattens a stored octet session. The tree's own view of it, without the
+/// session: ids, parents, what each row says, and which path leads to the head.
+pub(super) fn from_session(
+    entries: &[crate::octet::history::Entry_],
+    labels: &std::collections::BTreeMap<String, String>,
+    head: Option<&str>,
+) -> (Vec<TreeLine>, Option<usize>) {
+    // The path from the head to the root, bounded in case of a parent cycle.
+    let parents: HashMap<&str, Option<&str>> = entries
+        .iter()
+        .map(|entry| (entry.id.as_str(), entry.parent.as_deref()))
+        .collect();
+    let mut active = HashSet::new();
+    let mut cursor = head;
+    while let Some(id) = cursor {
+        if !active.insert(id) {
+            break;
+        }
+        cursor = parents.get(id).copied().flatten();
+    }
+
+    let visible: Vec<Node> = entries
+        .iter()
+        .filter_map(|entry| {
+            use crate::octet::history::{Role, Value_};
+            let text = entry.tree_text()?;
+            let (kind, text) = match &entry.value {
+                Value_::Message { role, .. } => match role {
+                    // `tree_text` prefixes answers with who spoke; the row's
+                    // own styling says that here.
+                    Role::User => (NodeKind::User, text),
+                    Role::Assistant => (
+                        NodeKind::Assistant,
+                        text.strip_prefix("Assistant: ").unwrap_or(&text).to_string(),
+                    ),
+                },
+                Value_::Compaction { .. } => (NodeKind::Compaction, text),
+                Value_::BranchSummary { .. } => (NodeKind::BranchSummary, text),
+                Value_::Marker => return None,
+            };
+            Some(Node {
+                id: entry.id.clone(),
+                kind,
+                text,
+                label: labels.get(&entry.id).cloned(),
+                active: active.contains(entry.id.as_str()),
+            })
+        })
+        .collect();
+    let parents: HashMap<String, Option<String>> = parents
+        .into_iter()
+        .map(|(id, parent)| (id.to_string(), parent.map(str::to_string)))
+        .collect();
+    layout(visible, &parents)
+}
+
+/// A row that survived the fold, before the branches are drawn.
+struct Node {
+    id: String,
+    kind: NodeKind,
+    text: String,
+    label: Option<String>,
+    active: bool,
+}
+
+/// Draws a forest of nodes: linear stretches stay at one level, a branch point
+/// indents, and the branch holding the current position comes last.
+///
+/// `parents` is every entry's parent, hidden ones included: a tool result folds
+/// away, but the answer after it is still its child and must hang off the
+/// nearest visible ancestor rather than becoming a second root.
+fn layout(
+    visible: Vec<Node>,
+    parents: &HashMap<String, Option<String>>,
+) -> (Vec<TreeLine>, Option<usize>) {
+    let mut nodes = Vec::new();
+    let mut index: HashMap<&str, usize> = HashMap::new();
+    let mut entry_parents = Vec::new();
+    for node in &visible {
+        index.insert(node.id.as_str(), nodes.len());
+        entry_parents.push(
+            parents
+                .get(node.id.as_str())
+                .and_then(Option::as_deref)
+                .filter(|parent| *parent != node.id),
+        );
+        nodes.push(Visible {
+            id: node.id.clone(),
+            kind: node.kind,
+            text: node.text.clone(),
+            label: node.label.clone(),
+            active: node.active,
             children: Vec::new(),
         });
     }
+    let parents: HashMap<&str, Option<&str>> = parents
+        .iter()
+        .map(|(id, parent)| (id.as_str(), parent.as_deref()))
+        .collect();
 
     // Attach each visible node to its nearest visible ancestor.
     let mut nearest: HashMap<&str, Option<usize>> = HashMap::new();
@@ -354,5 +455,49 @@ mod tests {
         assert_eq!(next_branch(&lines, 2), Some(4));
         assert_eq!(branch_start(&lines, 5), 4);
         assert_eq!(branch_start(&lines, 3), 2);
+    }
+
+    #[cfg(feature = "octet")]
+    #[test]
+    fn a_stored_octet_session_draws_the_same_tree() {
+        use crate::octet::history::{Entry_, Role, Value_};
+        use std::collections::BTreeMap;
+
+        fn entry(id: &str, parent: Option<&str>, role: Role, text: &str) -> Entry_ {
+            Entry_ {
+                id: id.to_string(),
+                parent: parent.map(str::to_string),
+                at_unix_ms: None,
+                value: Value_::Message {
+                    role,
+                    model: None,
+                    parts: vec![crate::octet::history::Part::Text(text.to_string())],
+                },
+            }
+        }
+
+        // u1 → a1 → (u2 → a2) | (u3), head at a2: branch B is the inactive one.
+        let entries = vec![
+            entry("u1", None, Role::User, "first"),
+            entry("a1", Some("u1"), Role::Assistant, "answer"),
+            entry("u2", Some("a1"), Role::User, "branch A"),
+            entry("a2", Some("u2"), Role::Assistant, "answer A"),
+            entry("u3", Some("a1"), Role::User, "branch B"),
+        ];
+        let mut labels = BTreeMap::new();
+        labels.insert("u3".to_string(), "idea".to_string());
+        let (lines, current) = from_session(&entries, &labels, Some("a2"));
+        let ids: Vec<&str> = lines.iter().map(|line| line.id.as_str()).collect();
+        // The active branch (A) comes last, the sibling before it indents.
+        assert_eq!(ids, ["u1", "a1", "u3", "u2", "a2"]);
+        assert_eq!(lines[2].gutter, [Gutter::Tee]);
+        assert_eq!(lines[3].gutter, [Gutter::Corner]);
+        assert_eq!(current, Some(4));
+        assert!(lines[4].current && lines[1].active && !lines[2].active);
+        assert_eq!(lines[2].label.as_deref(), Some("idea"));
+        // The row says who spoke through its kind, not through the text.
+        assert_eq!(lines[1].kind, NodeKind::Assistant);
+        assert_eq!(lines[1].text, "answer");
+        assert_eq!(lines[4].kind, NodeKind::Assistant);
     }
 }
