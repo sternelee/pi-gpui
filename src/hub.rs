@@ -218,10 +218,34 @@ enum UpdatePopover {
 
 /// Text fields of the open Settings page (the other controls need no state).
 struct SettingsPage {
+    /// The page scrolls; without a handle `overflow_y_scroll` never moves.
+    scroll: gpui::ScrollHandle,
     ui_font: Entity<TextInput>,
     code_font: Entity<TextInput>,
     /// Text and number fields of plugin settings, by settings.json key.
     plugin_fields: std::collections::HashMap<String, Entity<TextInput>>,
+    /// octet's extension bundles: what the last read found, and the output of
+    /// the last install, update or removal.
+    #[cfg(feature = "octet")]
+    extensions: ExtensionsPage,
+}
+
+/// The extension section of the settings page.
+#[cfg(feature = "octet")]
+#[derive(Default)]
+struct ExtensionsPage {
+    /// `None` until the first read finishes.
+    installed: Option<Vec<crate::octet::extensions::Installed>>,
+    /// The action in flight, for the spinner and to refuse a second one.
+    running: Option<crate::octet::extensions::Action>,
+    /// The last finished action's output, and what it was.
+    last: Option<(crate::octet::extensions::Action, crate::octet::extensions::Output)>,
+    /// The archive chosen for `--path`.
+    archive: Option<PathBuf>,
+    /// The task of an in-flight action, so closing the page does not orphan it.
+    task: Option<Task<()>>,
+    /// The output pane scrolls on its own.
+    output_scroll: gpui::ScrollHandle,
 }
 
 struct OpenChat {
@@ -3499,11 +3523,16 @@ impl HubView {
         self.search_open = false;
         if self.settings_page.is_none() {
             self.settings_page = Some(SettingsPage {
+                scroll: gpui::ScrollHandle::new(),
                 ui_font: text_field(settings.ui_font_family.clone(), ".SystemUIFont", cx),
                 code_font: text_field(settings.buffer_font_family.clone(), "JetBrains Mono NL", cx),
                 plugin_fields: Default::default(),
+                #[cfg(feature = "octet")]
+                extensions: ExtensionsPage::default(),
             });
             self.ensure_plugin_fields(cx);
+            #[cfg(feature = "octet")]
+            self.read_extensions(cx);
         }
         window.focus(&self.focus_handle, cx);
         cx.notify();
@@ -3872,6 +3901,13 @@ impl HubView {
             }
         }
 
+        // The extension section only exists on the octet backend: pi has its
+        // own plugin registry, which this page already covers.
+        #[cfg(feature = "octet")]
+        let extension_rows = self.render_extensions(page, &row, cx);
+        #[cfg(not(feature = "octet"))]
+        let extension_rows: Vec<AnyElement> = Vec::new();
+
         let path_label = sessions::display_path(&path);
         let header = h_flex()
             .gap(px(12.))
@@ -3927,17 +3963,22 @@ impl HubView {
                 )
         });
 
+        // Scrolling needs a height the content can exceed: `flex_1` with
+        // `min_h(0.)` lets the box shrink, and the inner column keeps its own
+        // height inside it.
         div()
             .id("settings-page")
             .flex_1()
+            .h_full()
             .min_h(px(0.))
             .overflow_y_scroll()
-            .flex()
-            .justify_center()
+            .track_scroll(&page.scroll)
             .child(
                 v_flex()
+                    .flex_none()
                     .w_full()
                     .max_w(px(720.))
+                    .mx_auto()
                     .px(px(32.))
                     .py(px(28.))
                     .child(header)
@@ -3978,9 +4019,377 @@ impl HubView {
                         "Text size of code blocks and tool output.".into(),
                         stepper("buffer_font_size", current.buffer_font_size, cx),
                     ))
-                    .children(plugin_rows),
+                    .children(plugin_rows)
+                    .children(extension_rows)
             )
             .into_any_element()
+    }
+
+    /// A short name for an action, for the output heading.
+    #[cfg(feature = "octet")]
+    fn action_label(action: &crate::octet::extensions::Action) -> String {
+        use crate::octet::extensions::Action;
+        match action {
+            Action::InstallAll => "Install all".to_string(),
+            Action::Install(id) => format!("Install {id}"),
+            Action::InstallArchive(_) => "Install archive".to_string(),
+            Action::Update(id) => format!("Update {id}"),
+            Action::Remove(id) => format!("Remove {id}"),
+        }
+    }
+
+    /// octet's extension bundles: what is installed, what can be installed, and
+    /// the output of the last action.
+    ///
+    /// Everything here shells out to octet: its installer is private, and its
+    /// one public entry reads our own argv. See
+    /// `docs/OCTET_BACKEND.md#extension-packages`.
+    #[cfg(feature = "octet")]
+    fn render_extensions(
+        &self,
+        page: &SettingsPage,
+        row: &dyn Fn(SharedString, SharedString, AnyElement) -> AnyElement,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let colors = cx.theme().colors.clone();
+        let extensions = &page.extensions;
+        let running = extensions.running.is_some();
+        let installed = extensions.installed.as_deref().unwrap_or_default();
+        let installed_ids: Vec<&str> = installed.iter().map(|entry| entry.id.as_str()).collect();
+
+        use crate::octet::extensions::Action;
+
+        let control = |label: &'static str, id: String, enabled: bool, action: Action| {
+            let button = Button::new(ElementId::Name(id.into()), label).size(ButtonSize::Compact);
+            let button = if enabled {
+                button.on_click(cx.listener(move |this, _, _, cx| {
+                    this.run_extension_action(action.clone(), cx)
+                }))
+            } else {
+                button.disabled(true)
+            };
+            button.into_any_element()
+        };
+
+        let refresh = IconButton::new("extensions-refresh", IconName::LoadCircle)
+            .size(ButtonSize::Compact)
+            .tooltip(Tooltip::text("Read the installed extensions again"))
+            .on_click(cx.listener(|this, _, _, cx| this.read_extensions(cx)));
+        let mut rows: Vec<AnyElement> = vec![
+            h_flex()
+                .pt(px(24.))
+                .pb(px(4.))
+                .gap(px(6.))
+                .child(
+                    Label::new("Extensions (octet)")
+                        .size(LabelSize::Small)
+                        .color(Color::Placeholder)
+                        .weight(FontWeight::MEDIUM),
+                )
+                .child(div().flex_1())
+                .child(refresh)
+                .into_any_element(),
+        ];
+
+        if extensions.last.is_none() && extensions.installed.is_none() {
+            rows.push(
+                h_flex()
+                    .gap(px(6.))
+                    .py(px(10.))
+                    .child(Spinner::new().size(IconSize::XSmall))
+                    .child(
+                        LoadingLabel::new("Reading the installed extensions…")
+                            .size(LabelSize::Small),
+                    )
+                    .into_any_element(),
+            );
+        }
+
+        // What is installed, with the two actions that apply to one.
+        for entry in installed {
+            let update = control(
+                "Update",
+                format!("extension-update:{}", entry.id),
+                !running,
+                Action::Update(entry.id.clone()),
+            );
+            let remove = control(
+                "Remove",
+                format!("extension-remove:{}", entry.id),
+                !running,
+                Action::Remove(entry.id.clone()),
+            );
+            rows.push(
+                h_flex()
+                    .gap(px(24.))
+                    .py(px(12.))
+                    .border_b_1()
+                    .border_color(colors.border_variant)
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w(px(160.))
+                            .gap(px(2.))
+                            .child(Label::new(entry.id.clone()))
+                            .child(
+                                Label::new(format!(
+                                    "{} · needs octet {} · {}",
+                                    entry.version, entry.requires_octet, entry.source
+                                ))
+                                .size(LabelSize::Small)
+                                .color(Color::Muted)
+                                .truncate(),
+                            ),
+                    )
+                    .child(h_flex().gap(px(6.)).child(update).child(remove))
+                    .into_any_element(),
+            );
+        }
+
+        // What can be installed: the catalog octet compiles in, minus what is
+        // already there.
+        for official in crate::octet::extensions::official() {
+            if installed_ids.contains(&official.id) {
+                continue;
+            }
+            rows.push(row(
+                official.id.into(),
+                official.summary.into(),
+                control(
+                    "Install",
+                    format!("extension-install:{}", official.id),
+                    !running,
+                    Action::Install(official.id.to_string()),
+                ),
+            ));
+        }
+
+        // Install-all, and the archive route that needs no network.
+        let archive = extensions.archive.clone();
+        let archive_label = archive
+            .as_ref()
+            .map(|path| {
+                path.file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.display().to_string())
+            })
+            .unwrap_or_else(|| "Choose archive…".to_string());
+        let chosen = archive.clone();
+        let pick = Button::new("extension-pick-archive", archive_label)
+            .size(ButtonSize::Compact)
+            .on_click(cx.listener(|this, _, _, cx| this.pick_extension_archive(cx)));
+        let install = match chosen {
+            Some(path) => Button::new("extension-install-archive", "Install")
+                .size(ButtonSize::Compact)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.run_extension_action(Action::InstallArchive(path.clone()), cx)
+                })),
+            None => Button::new("extension-install-archive", "Install")
+                .size(ButtonSize::Compact)
+                .disabled(true),
+        };
+        let mut archive_control = h_flex().gap(px(6.)).child(pick).child(install);
+        if archive.is_some() {
+            archive_control = archive_control.child(
+                Button::new("extension-clear-archive", "Clear")
+                    .size(ButtonSize::Compact)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(page) = &mut this.settings_page {
+                            page.extensions.archive = None;
+                            cx.notify();
+                        }
+                    })),
+            );
+        }
+        rows.push(row(
+            "Install from an archive".into(),
+            "A local release archive, `octet extension install --path`. Needs no network.".into(),
+            archive_control.into_any_element(),
+        ));
+        rows.push(row(
+            "Install everything".into(),
+            "Install every official extension that is not installed yet. Downloads from octet's GitHub release.".into(),
+            control("Install all", "extension-install-all".into(), !running, Action::InstallAll),
+        ));
+
+        // The action in flight, or the last one's output.
+        if let Some(action) = &extensions.running {
+            rows.push(
+                h_flex()
+                    .gap(px(8.))
+                    .py(px(12.))
+                    .border_t_1()
+                    .border_color(colors.border_variant)
+                    .child(Spinner::new().size(IconSize::XSmall).color(Color::Accent))
+                    .child(Label::new(action.describe()).size(LabelSize::Small))
+                    .when(action.downloads(), |this| {
+                        this.child(
+                            Label::new("downloading from octet's GitHub release")
+                                .size(LabelSize::XSmall)
+                                .color(Color::Placeholder),
+                        )
+                    })
+                    .into_any_element(),
+            );
+        }
+        if let Some((action, output)) = &extensions.last {
+            let ok = output.succeeded();
+            let text = output.text();
+            rows.push(
+                v_flex()
+                    .gap(px(6.))
+                    .py(px(12.))
+                    .border_t_1()
+                    .border_color(colors.border_variant)
+                    .child(
+                        h_flex()
+                            .gap(px(6.))
+                            .child(
+                                Icon::new(if ok {
+                                    IconName::Check
+                                } else {
+                                    IconName::Warning
+                                })
+                                .size(IconSize::XSmall)
+                                .color(if ok { Color::Success } else { Color::Error }),
+                            )
+                            .child(
+                                Label::new(if ok {
+                                    format!("{}: done", Self::action_label(action))
+                                } else {
+                                    format!("{}: failed", Self::action_label(action))
+                                })
+                                .size(LabelSize::Small),
+                            )
+                            .child(div().flex_1())
+                            .child(
+                                Label::new(output.command.clone())
+                                    .size(LabelSize::XSmall)
+                                    .color(Color::Placeholder)
+                                    .truncate(),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("extension-output")
+                            .max_h(px(180.))
+                            .min_h(px(0.))
+                            .overflow_y_scroll()
+                            .track_scroll(&extensions.output_scroll)
+                            .px(px(10.))
+                            .py(px(8.))
+                            .rounded(px(6.))
+                            .bg(colors.editor_background)
+                            .child(
+                                Label::new(if text.is_empty() {
+                                    "No output.".to_string()
+                                } else {
+                                    text
+                                })
+                                .size(LabelSize::XSmall)
+                                .color(Color::Muted),
+                            ),
+                    )
+                    .into_any_element(),
+            );
+        }
+
+        rows
+    }
+
+    /// Reads what octet has installed, on a background task: it touches the
+    /// filesystem, and the page must not block on it.
+    #[cfg(feature = "octet")]
+    fn read_extensions(&mut self, cx: &mut Context<Self>) {
+        let read = cx.background_spawn(async { crate::octet::extensions::installed() });
+        cx.spawn(async move |this, cx| {
+            let installed = read.await;
+            this.update(cx, |this, cx| {
+                if let Some(page) = &mut this.settings_page {
+                    page.extensions.installed = Some(installed);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Runs one extension action through the user's octet, then re-reads the
+    /// list: an install changes it, a failed one may have left a directory
+    /// behind, and octet's own record is the only truth about both.
+    #[cfg(feature = "octet")]
+    fn run_extension_action(
+        &mut self,
+        action: crate::octet::extensions::Action,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(page) = &mut self.settings_page else {
+            return;
+        };
+        // One at a time: two installs share octet's package lock, and a
+        // window that starts both would look stuck behind the second.
+        if page.extensions.running.is_some() {
+            return;
+        }
+        page.extensions.running = Some(action.clone());
+        cx.notify();
+        let task = cx.background_spawn({
+            let action = action.clone();
+            async move { crate::octet::extensions::run(&action) }
+        });
+        let handle = cx.spawn(async move |this, cx| {
+            let output = task.await;
+            this.update(cx, |this, cx| {
+                if let Some(page) = &mut this.settings_page {
+                    page.extensions.running = None;
+                    page.extensions.last = Some((action, output));
+                    page.extensions.task = None;
+                }
+                this.read_extensions(cx);
+                cx.notify();
+            })
+            .ok();
+        });
+        if let Some(page) = &mut self.settings_page {
+            page.extensions.task = Some(handle);
+        }
+    }
+
+    /// Picks a local release archive for `octet extension install --path`.
+    #[cfg(feature = "octet")]
+    fn pick_extension_archive(&mut self, cx: &mut Context<Self>) {
+        #[cfg(target_os = "macos")]
+        let picker = platform::pick_file("Choose a release archive");
+        #[cfg(not(target_os = "macos"))]
+        let picker = {
+            let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                prompt: Some("Choose a release archive".into()),
+            });
+            async move {
+                match paths.await {
+                    Ok(Ok(paths)) => Ok(paths),
+                    Ok(Err(error)) => Err(error.to_string()),
+                    Err(_) => Ok(None),
+                }
+            }
+        };
+        cx.spawn(async move |this, cx| {
+            let selection = picker.await;
+            this.update(cx, |this, cx| {
+                if let (Ok(Some(paths)), Some(page)) = (selection, &mut this.settings_page)
+                    && let Some(path) = paths.into_iter().next()
+                {
+                    page.extensions.archive = Some(path);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// The control of one plugin setting: a switch, choices, or a field.
@@ -5010,6 +5419,9 @@ impl Render for HubView {
                         v_flex()
                             .flex_1()
                             .min_w(px(0.))
+                            // Without this the page cannot shrink, so its own
+                            // scroll never has an overflow to scroll.
+                            .min_h(px(0.))
                             .h_full()
                             .children(self.render_tab_bar(cx))
                             .children(notice)

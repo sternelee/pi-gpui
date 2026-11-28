@@ -304,6 +304,26 @@ pub fn clipboard_file_paths() -> Vec<std::path::PathBuf> {
 /// Must not be polled while gpui is mid-update: call it from a spawned task.
 #[cfg(target_os = "macos")]
 pub async fn pick_folders(prompt: &str) -> Result<Option<Vec<std::path::PathBuf>>, String> {
+    pick(prompt, Choice::Folders).await
+}
+
+/// The same panel, choosing one file instead: a release archive to install.
+#[cfg(all(target_os = "macos", feature = "octet"))]
+pub async fn pick_file(prompt: &str) -> Result<Option<Vec<std::path::PathBuf>>, String> {
+    pick(prompt, Choice::OneFile).await
+}
+
+/// What the panel accepts.
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Choice {
+    Folders,
+    #[cfg(feature = "octet")]
+    OneFile,
+}
+
+#[cfg(target_os = "macos")]
+async fn pick(prompt: &str, choice: Choice) -> Result<Option<Vec<std::path::PathBuf>>, String> {
     use std::cell::{Cell, RefCell};
     use std::ffi::{CStr, CString};
 
@@ -338,10 +358,11 @@ pub async fn pick_folders(prompt: &str) -> Result<Option<Vec<std::path::PathBuf>
             let _: () = msg_send![panel, makeKeyAndOrderFront: std::ptr::null_mut::<Object>()];
             return Ok(None);
         }
-        let _: () = msg_send![panel, setCanChooseDirectories: YES];
-        let _: () = msg_send![panel, setCanChooseFiles: NO];
-        let _: () = msg_send![panel, setAllowsMultipleSelection: YES];
-        let _: () = msg_send![panel, setCanCreateDirectories: YES];
+        let folders = matches!(choice, Choice::Folders);
+        let _: () = msg_send![panel, setCanChooseDirectories: if folders { YES } else { NO }];
+        let _: () = msg_send![panel, setCanChooseFiles: if folders { NO } else { YES }];
+        let _: () = msg_send![panel, setAllowsMultipleSelection: if folders { YES } else { NO }];
+        let _: () = msg_send![panel, setCanCreateDirectories: if folders { YES } else { NO }];
         let _: () = msg_send![panel, setResolvesAliases: NO];
         let prompt: *mut Object =
             msg_send![class!(NSString), stringWithUTF8String: prompt.as_ptr()];

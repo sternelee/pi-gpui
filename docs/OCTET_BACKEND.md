@@ -192,6 +192,62 @@ are interactive by nature, and their output is the thing the user needs to see.
 The GUI runs them with the user's own `octet` binary and shows stdout/stderr,
 rather than reimplementing a credential store or a package verifier.
 
+### Extension packages: why a subprocess, and which command
+
+Researched against octet 0.10.7. The whole installer is private:
+
+| Piece | Where | Visibility |
+|---|---|---|
+| `extension_package::run(ExtensionCommand)` | `crates/octet-coding-agent/src/extension_package.rs` | `mod`, so crate-private |
+| `extension_bundle::{install_official, install_local, install_missing_official, list_installed, remove_installed, is_official_bundle}` | same crate | `pub(super)` / `pub(crate)` |
+| `ExtensionCommand { Install { name, path, all }, List, Update { name, path }, Remove { name } }` | same crate | `pub` in a private module |
+| `run_cli() -> ExitCode` | `crates/octet-coding-agent/src/lib.rs` | `pub` |
+
+`run_cli` is the only way in, and it cannot be called in process: it reads
+`std::env::args_os()` itself, so from this binary it would parse *our* argv
+(`pi-gpui <workspace>`) instead of the octet command. `cli` and `cli::extension_flags`
+(where `parse_static_invocation(&args)` lives, a parser that *would* accept an
+injected argument vector) are private too.
+
+So the one supported route is the `octet` binary, and what it does is worth
+knowing before wrapping it:
+
+- **The official catalog** is compiled in from `extensions/release-catalog.txt`:
+  `octet-codemode`, `octet-computer-use`, `octet-mcp`, `octet-pi-compat`,
+  `octet-subagents`, `octet-web-search`.
+- **Install target** is `~/.octet/extensions/<id>/`, with an `install.json`
+  record (schema 1: version, api_version, requires_octet, source,
+  archive_sha256). Removal keeps configuration and other data outside the
+  bundle.
+- **An official install downloads** `<RELEASE_REPOSITORY>/releases/download/v<octet
+  version>/<id>-<version>.tar.gz` plus `SHA256SUMS`, verifies, and extracts.
+  There is **no bundled fallback and no offline path except `--path ARCHIVE`**,
+  which takes a local release archive.
+- **If the binary is not on `PATH`** the official install cannot be done from
+  this app at all: the archive and the checksum both come from octet's GitHub
+  release, and re-implementing the verifier would duplicate a security boundary.
+
+So the GUI's extension panel runs the user's own `octet` and shows its output;
+a missing binary is reported as what to install, not as a bug
+(`src/octet/extensions.rs`, and the Extensions group on the settings page).
+
+What the panel does:
+
+- **Lists** what is installed by reading `install.json` directly, so the page
+  needs no subprocess to draw — and a directory without a record is not listed,
+  matching octet's own `list`.
+- **Installs** a catalog bundle, every missing bundle (`--all`), or a local
+  release archive chosen with a file panel. A downloading action says so, since
+  the archive comes from octet's GitHub release.
+- **Updates** and **removes** an installed bundle.
+- Shows the exact command it ran, its combined stdout/stderr, and whether it
+  succeeded. One action at a time: two installs share octet's package lock.
+
+Known rough edge: after an action the list is read again, and the page returns
+to the top. `ScrollHandle` has no public way to set an offset, so the offset
+cannot be restored after a re-layout; the reader has to scroll back down. Worth
+fixing when gpui exposes a setter, or by keeping the row count stable.
+
 ### Slash commands and where each lands
 
 The commands a pi user will look for, and their path in this app:
