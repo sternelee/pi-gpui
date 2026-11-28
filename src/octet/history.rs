@@ -252,6 +252,63 @@ fn assistant_part(part: &AssistantPart) -> Option<Part> {
     }
 }
 
+/// What the context ring and the usage panel show, from octet's own records.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Totals {
+    /// Tokens the next request would send, as octet estimates it.
+    pub context_tokens: Option<u64>,
+    pub context_window: Option<u64>,
+    pub input: u64,
+    pub output: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+    /// Cumulative session cost, in microdollars.
+    pub cost_microdollars: Option<u64>,
+}
+
+/// Sums the usage records octet kept for this session and asks the store how
+/// big the next request would be.
+///
+/// The context figure comes from `Session::context`, i.e. the active branch
+/// after compaction, which is what the model would actually see; the token
+/// totals come from the usage records, one per provider call.
+pub fn usage(path: &Path) -> Result<Totals, String> {
+    let session = Session::open_read_only(path)
+        .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+    Ok(usage_of(&session))
+}
+
+fn usage_of(session: &Session) -> Totals {
+    let mut usage = Totals::default();
+    for record in session.usage_records() {
+        usage.input += record.usage.input_tokens;
+        usage.output += record.usage.output_tokens;
+        usage.cache_read += record.usage.cache_read_tokens;
+        usage.cache_write += record.usage.cache_write_tokens;
+    }
+    // The store keeps the running total in its own carry, so the last record's
+    // figure is not the session total.
+    let total = session.total_cost_microdollars();
+    usage.cost_microdollars = (total > 0).then_some(total);
+    usage
+}
+
+/// Reads the session's usage, plus the context size and window from an agent
+/// that already knows its model. The two come from different places: the
+/// totals are durable records, the context estimate depends on the running
+/// model's window, which the store alone does not know.
+pub fn usage_with_context(
+    session: &Session,
+    breakdown: Option<&octet_agent::ContextBreakdown>,
+) -> Totals {
+    let mut usage = usage_of(session);
+    if let Some(breakdown) = breakdown {
+        usage.context_tokens = Some(breakdown.total_tokens);
+        usage.context_window = Some(breakdown.context_limit);
+    }
+    usage
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

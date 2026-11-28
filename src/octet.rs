@@ -90,6 +90,8 @@ pub enum OctetEvent {
         summary: String,
         cost_microdollars: Option<u64>,
     },
+    /// The session's token totals and the next request's size.
+    Usage(history::Totals),
     /// A tool wants this exact effect approved by the user.
     Approval(ApprovalRequest),
     /// The turn ended. `aborted` when the user stopped it.
@@ -290,7 +292,8 @@ pub fn debug_turn(prompt: String) {
             OctetEvent::ToolFinished { .. }
             | OctetEvent::TurnFinished
             | OctetEvent::TreeMoved { .. }
-            | OctetEvent::Compacted { .. } => {}
+            | OctetEvent::Compacted { .. }
+            | OctetEvent::Usage(_) => {}
         }
     }
     println!("\npi-gpui: session {}", session_file.display());

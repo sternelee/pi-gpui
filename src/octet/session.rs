@@ -23,6 +23,8 @@ enum Command {
     Navigate { id: String, summarize: bool },
     /// Replaces the older history with a summary octet writes.
     Compact { instructions: Option<String> },
+    /// Reports the usage totals and the next request's size.
+    Usage,
 }
 
 /// A handle to a running octet session. Cloning is cheap; dropping the last
@@ -58,6 +60,12 @@ impl SessionHandle {
     /// Compacts the session's history into a summary, as `/compact` does.
     pub fn compact(&self, instructions: Option<String>) -> Result<(), String> {
         self.send(Command::Compact { instructions })
+    }
+
+    /// Asks for the usage totals and the size of the next request, for the
+    /// context ring and `/session`.
+    pub fn report_usage(&self) -> Result<(), String> {
+        self.send(Command::Usage)
     }
 
     fn send(&self, command: Command) -> Result<(), String> {
@@ -105,6 +113,15 @@ pub fn start(config: SessionConfig) -> (SessionHandle, UnboundedReceiver<OctetEv
                 Command::Steer(prompt) => prompt,
                 // Nothing is running: a cancel is a no-op.
                 Command::Cancel => continue,
+                Command::Usage => {
+                    let breakdown = agent.request_context_breakdown().ok();
+                    let usage = super::history::usage_with_context(
+                        agent.session(),
+                        breakdown.as_ref(),
+                    );
+                    report(&mut events, OctetEvent::Usage(usage));
+                    continue;
+                }
                 Command::Compact { instructions } => {
                     let result = agent
                         .compact_session_with_instructions(
@@ -192,14 +209,22 @@ pub fn start(config: SessionConfig) -> (SessionHandle, UnboundedReceiver<OctetEv
                                 )));
                             }
                         }
-                        // Both move what the run is built on; the UI only
-                        // offers them when idle, and says so if one slips
-                        // through.
+                        // Both change what the run is built on, and usage is
+                        // read from a settled agent; the UI only offers them
+                        // when idle, and says so if one slips through.
                         Some(Command::Compact { .. } | Command::Navigate { .. }) => {
                             report(
                                 &mut events,
                                 OctetEvent::Failed(
-                                    "Wait until octet is idle, then move in the tree.".to_string(),
+                                    "Wait until octet is idle, then do that.".to_string(),
+                                ),
+                            );
+                        }
+                        Some(Command::Usage) => {
+                            report(
+                                &mut events,
+                                OctetEvent::Failed(
+                                    "Wait until octet is idle, then ask for usage.".to_string(),
                                 ),
                             );
                         }

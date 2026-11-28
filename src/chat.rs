@@ -1106,6 +1106,21 @@ impl ChatView {
                         }
                         continue;
                     }
+                    // The ring and the usage panel read octet's own totals.
+                    crate::octet::OctetEvent::Usage(totals) => {
+                        this.update(cx, |this, cx| this.show_usage(totals, cx)).ok();
+                        continue;
+                    }
+                    // A compaction record is in the store now; the summary row
+                    // comes from reading the branch again, not from the event.
+                    crate::octet::OctetEvent::Compacted { .. } => {
+                        this.update(cx, |this, cx| {
+                            this.compacting = false;
+                            this.reload_octet_transcript(cx);
+                        })
+                        .ok();
+                        continue;
+                    }
                     event => {
                         let records = bridge.records(&event);
                         if records.is_empty() {
@@ -1416,6 +1431,18 @@ impl ChatView {
             // The octet bridge has no pi record for this one.
             "octet_error" => {
                 let message = record["message"].as_str().unwrap_or("octet failed");
+                // A failed compaction or tree move leaves nothing running; the
+                // spinner would keep turning for an operation that already
+                // answered with this error.
+                self.compacting = false;
+                self.navigating = None;
+                if self.finish_summary(SummaryState::Failed(message.to_string()), &Value::Null)
+                    .is_some()
+                {
+                    // The summary row now says why; a notice would repeat it.
+                    cx.notify();
+                    return;
+                }
                 self.push_notice(Tone::Error, message.to_string());
             }
             "agent_start" => {
@@ -1822,9 +1849,30 @@ impl ChatView {
 
     /// Refreshes the numbers behind the context ring (silently).
     fn request_stats(&mut self) {
+        #[cfg(feature = "octet")]
+        if let Connection::Octet(handle) = &self.connection {
+            let _ = handle.report_usage();
+            return;
+        }
         if self.connected() {
             let _ = self.send(json!({ "type": "get_session_stats" }));
         }
+    }
+
+    /// Puts octet's own totals behind the context ring and the usage panel.
+    #[cfg(feature = "octet")]
+    fn show_usage(&mut self, totals: crate::octet::history::Totals, cx: &mut Context<Self>) {
+        self.usage_stats = Some(usage::Stats {
+            context_tokens: totals.context_tokens,
+            context_window: totals.context_window,
+            input: totals.input,
+            output: totals.output,
+            cache_read: totals.cache_read,
+            cache_write: totals.cache_write,
+            // Microdollars to dollars, which is what the panel formats.
+            cost: totals.cost_microdollars.unwrap_or_default() as f64 / 1_000_000.,
+        });
+        cx.notify();
     }
 
     fn toggle_usage(&mut self, cx: &mut Context<Self>) {
@@ -1973,7 +2021,7 @@ impl ChatView {
             "name" => self.send_all([json!({ "type": "set_session_name", "name": arguments })]),
             "session" => {
                 self.stats_notice = true;
-                self.send_all([json!({ "type": "get_session_stats" })]);
+                self.request_stats();
             }
             "copy" => self.send_all([json!({ "type": "get_last_assistant_text" })]),
             "export" => self.send_all([json!({ "type": "export_html" })]),
