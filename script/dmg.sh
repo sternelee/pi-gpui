@@ -14,16 +14,23 @@ set -eu
 cd "$(dirname "$0")/.."
 
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-arch=$(uname -m)
+# The release spelling, matching the zip beside it ("aarch64", not "arm64").
+case $(uname -m) in
+    arm64) arch=aarch64 ;;
+    *) arch=$(uname -m) ;;
+esac
 app="target/release/Pi GPUI.app"
 dmg="target/release/Pi-GPUI-$version-$arch.dmg"
 staging="target/release/dmg-staging"
 
-# bundle.sh builds the app and signs it the same way.
-script/bundle.sh
-
+# An app that is already there is used as is: in CI it has been signed and
+# notarized, and rebuilding it here would throw that away. Otherwise this
+# builds and signs it the same way `bundle.sh` does.
 if [ ! -d "$app" ]; then
-    echo "bundle.sh did not produce $app" >&2
+    script/bundle.sh
+fi
+if [ ! -d "$app" ]; then
+    echo "no app bundle at $app and bundle.sh did not produce one" >&2
     exit 1
 fi
 

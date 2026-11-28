@@ -74,6 +74,7 @@ jobs:
 
       - name: Package
         run: |
+          # The zip is what the updater downloads.
           asset="Pi-GPUI-$VERSION-aarch64.zip"
           ditto -c -k --sequesterRsrc --keepParent "target/release/Pi GPUI.app" "target/release/$asset"
           echo "ASSET=target/release/$asset" >> "$GITHUB_ENV"
@@ -81,11 +82,21 @@ jobs:
           "target/release/Pi GPUI.app/Contents/MacOS/pi-gpui" --pi-compat > target/release/pi-compat.json
           cat target/release/pi-compat.json
 
+      # After notarization, so the app inside the image carries its stapled
+      # ticket: a disk image built before this step holds an app Gatekeeper
+      # would still have to ask about.
+      - name: Package the dmg
+        run: |
+          script/dmg.sh
+          # `dmg.sh` already spells the architecture the release way
+          # ("aarch64"), so this is the same name it wrote.
+          echo "DMG=target/release/Pi-GPUI-$VERSION-aarch64.dmg" >> "$GITHUB_ENV"
+
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" "$ASSET" target/release/pi-compat.json \
+          gh release create "$GITHUB_REF_NAME" "$ASSET" "$DMG" target/release/pi-compat.json \
             --title "Pi GPUI $VERSION" \
             --generate-notes
 
