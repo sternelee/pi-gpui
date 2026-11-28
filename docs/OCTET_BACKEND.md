@@ -117,71 +117,50 @@ GPUI (one thread)                     tokio runtime (own thread pool)
 
 ## Stages
 
-Each stage leaves `main`-quality code; the pi backend stays until stage 5.
+`cargo run` is the octet build (`octet` is a default feature); pi is still
+compiled behind `--no-default-features` until stage 5 deletes it.
 
 0. **Spike** (done): link `octet-agent`/`octet-ai`, drive one turn.
    `tests/octet_backend.rs`.
-1. **Runtime and model** (in progress): the deps sit behind the `octet` cargo
-   feature, and `src/octet.rs` owns octet's tokio runtime plus the event
-   channel the UI will read. `--octet-turn "…"` runs one turn inside the app
-   binary with no window, which is how the wiring is checked today:
-
-   ```console
-   cargo run --features octet -- --octet-turn "say hello"
-   # OCTET_BASE_URL (ending with /), OCTET_MODEL, OCTET_API_KEY,
-   # OCTET_CONTEXT_WINDOW, OCTET_MAX_OUTPUT, OCTET_SESSION_FILE
-   ```
-
-   The policy is already `Controlled`, so a turn that wants to mutate files or
-   run a shell is refused until the approval card exists.
-2. **Transcript** (in progress): with `PI_GPUI_BACKEND=octet` the app runs on
-   octet instead of pi — `OCTET_BASE_URL` (ending with `/`), `OCTET_MODEL`,
-   `OCTET_API_KEY`, `OCTET_SESSION_DIR`, `OCTET_SESSION_FILE`. Sessions start
-   without pi at all (no install check). Text, markdown, tool rows and cancel
-   work:
-
-   With the feature on, octet is the backend by default; `PI_GPUI_BACKEND=pi`
-   still selects pi. A build without the feature ignores the variable and says
-   so on stderr.
-
-   ```console
-   cargo run --features octet                 # octet, octet's own model catalog
-   cargo run --features octet -- --octet-turn "hi"
-   ```
-
-   `src/octet/session.rs` owns the agent and its turn loop; `src/octet/bridge.rs`
-   feeds `AgentEvent`s to the existing `apply_batch` path as pi-shaped records,
-   so the row model, list bookkeeping, markdown and tool rows stay in one
-   place. That shim is deliberately temporary: when the rows are fed directly
-   the bridge goes away. Not wired yet: the model label and context ring, the
-   session tree and search, and anything that talks to pi's RPC (compaction,
-   model switching, usage).
-
-   **Steering** works too: a message sent while octet runs joins the turn
-   (`RunControl::steer`) instead of starting a new one, the transcript marks the
-   row *Steering message*, and octet hands it to the model at its next safe
-   point. The bridge closes the assistant row at each `TurnFinished`, so the
-   answer to a steering message starts a fresh row below it rather than growing
-   the one above.
+1. **Runtime and model** (done): `src/octet.rs` owns octet's tokio runtime and
+   the event channel; `src/octet/session.rs` the agent and its turn loop;
+   `src/octet/models.rs` the catalog (below). `--octet-turn "…"` and
+   `--octet-sessions` run one turn or list the store without the window.
+   `OCTET_BASE_URL`/`OCTET_MODEL` still override the model, for scripted tests.
+2. **Transcript** (done): text, markdown, reasoning, tool rows with output,
+   cancel (Esc settles the run and keeps the partial answer) and steering (a
+   message sent while octet runs joins the turn through `RunControl::steer` and
+   is marked *Steering message*). `src/octet/bridge.rs` feeds `AgentEvent`s to
+   the existing `apply_batch` path as pi-shaped records, so the row model, list
+   bookkeeping and markdown stay in one place. That shim is temporary: it goes
+   away when the rows are fed from octet's events directly.
 3. **Approvals** (done): under `Controlled`, a shell call or a workspace write
-   makes the broker ask through `ToolProgress::Confirmation`. The GUI shows that
-   as a card in the transcript — the tool's own question, its bounded detail, a
-   warning icon for destructive effects — with **Allow once** and **Deny**.
-   Allowing calls `ToolConfirmation::respond(true)`, the broker issues a
-   one-shot grant bound to that exact intent, and the tool runs; denying
-   answers `false` and the tool fails with `ApprovalDenied`. The broker waits up
-   to five minutes for an answer, a run that ends first answers `false` for the
-   cards it leaves, and the card stays in the transcript marked *Allowed once*
-   or *Denied* so the record shows what was permitted.
-2. **Transcript**: map `AgentEvent` to the existing rows (text, reasoning, tools,
-   errors, usage), including cancellation and steering.
-3. **Sessions**: own the store (list, open, resume, rename, delete, tree, search),
-   replace pi JSONL readers, drop the bridge extension.
-4. **Product**: model picker from octet's catalog, provider sign-in, compaction
-   controls, permissions card, `/` commands that map to octet features.
-5. **Remove pi**: delete `src/pi.rs`, pi update checks, the pi RPC client, the
-   compatibility docs, and the pi sections of the settings file. Feature-gate pi
-   for one release if a transition period is wanted.
+   makes the broker ask through `ToolProgress::Confirmation`. The GUI shows it
+   as a card in the transcript with **Allow once** and **Deny**. Allowing calls
+   `ToolConfirmation::respond(true)`, the broker issues a one-shot grant bound
+   to that exact intent, and the tool runs; denying fails the call with
+   `ApprovalDenied`. The broker waits up to five minutes; a run that ends first
+   answers `false` for the cards it leaves; the card stays marked *Allowed once*
+   or *Denied*.
+4. **Product** (in progress):
+   - done: model picker on octet's own catalog and default model (below); the
+     session catalog read from octet's store (`src/octet/sessions.rs`); octet's
+     CLI as a subprocess (`src/octet/cli.rs`), with `--octet-cli` as its
+     terminal stand-in until the panel exists.
+   - next, in order: the **session tree** (data is ready in
+     `sessions::tree()`, verified against a branched fixture; the overlay, ⌘⇧T
+     and `Session::checkout` are not wired), the **CLI output panel with the
+     sign-in / sign-out cards**, then extension install and `octet update` on
+     the same panel.
+   - later: compaction, usage and the context ring (`/cost`, `/status`), the
+     sidebar and search on octet's store, rename, `/fork`, `/clone`, custom
+     providers from octet's config, reasoning levels (`/thinking`).
+5. **Remove pi**: delete `src/pi.rs`, `pi_updates.rs`, the pi process path in
+   `jsonl.rs`, the pi RPC branches in `chat.rs` (`get_state`, `get_messages`,
+   `set_model`, `abort`, `get_session_stats`, tree, compaction),
+   `extensions/pi-gpui-bridge.ts`, the `--no-default-features` build, and the
+   pi sections of README, `APP_PRINCIPLES.md`, `BENCHMARKS.md` and the Chinese
+   README. Only after the list above is done, so nothing is lost with it.
 
 ## The product layer
 
@@ -300,15 +279,26 @@ So the tree does not need a round trip the way pi's did (`extensions/pi-gpui-bri
 
 ## Still open
 
-- **Model backend switch is not reversible per user**: sessions written by octet
-  are octet's format, so a user who switches cannot go back to pi in the same
-  project with the app's history intact. Migration is one-way (`octet migrate pi`
-  imports pi sessions into octet, not the reverse).
-- **Extensions**: pi extensions can keep working through octet's pi-compat
-  adapter (Node 22.19+), or move to octet's JSON-RPC extension API. Our own
-  app plugins (`docs/PLUGINS.md`) are unaffected — they are a separate process
-  protocol owned by this app.
-- **Windows**: octet supports it; this app does not. Not a reason to change.
-- **Which octet release to track**: the tag is pinned per app release, like
-  `MIN_PI`/`TESTED_PI` today; the same compatibility machinery can be reused with
-  octet's version instead of pi's.
+- The **session tree**: data layer done (`sessions::tree()`), overlay, ⌘⇧T and
+  `Session::checkout` not wired; ⌘⇧T says so on an octet session.
+- **Compaction** (`/compact`, ⌘⇧C) and the **usage / context ring** (`/cost`,
+  `/status`) still go through pi's RPC and are refused on octet.
+- The **sidebar and search** still read pi's session JSONL; the octet catalog
+  reader exists but is not shown.
+- **Sign-in, extension install, update**: the CLI seam exists
+  (`src/octet/cli.rs`); the output panel and its cards do not.
+- The **bridge** (`src/octet/bridge.rs`) is a shim to be removed once rows are
+  fed from octet events directly; until then a tool row can land before the
+  assistant text that follows it.
+- **Custom providers** declared in octet's config and **reasoning levels** are
+  not read yet.
+- Model switching restarts the agent on the same session file, because octet
+  builds its agent with a model and exposes no swap.
+
+## Testing notes
+
+- The macOS automation harness (`docs/MAC_UI_CHECKS.md`) drives the real
+  window: `PI_GPUI_AUTOMATION=<folder>` plus `OCTET_BASE_URL`/`OCTET_MODEL`
+  pointed at a scripted OpenAI-compatible server reproduces every path above
+  (turn, tool, approval, steering, cancel) without a provider.
+- A black screenshot usually means the display slept: `caffeinate -d -u -t 900 &`.
