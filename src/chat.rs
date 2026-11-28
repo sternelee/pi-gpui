@@ -189,6 +189,7 @@ struct ModelPicker {
     scroll_to_highlight: bool,
     /// The key field, when a provider is being signed in to instead of a model
     /// being picked. `None` is the normal, filtered list.
+    #[cfg(feature = "octet")]
     sign_in: Option<SignIn>,
     _filter_subscription: Subscription,
 }
@@ -196,6 +197,7 @@ struct ModelPicker {
 /// A sign-in in progress in the model picker: the provider's row, and the key
 /// being typed. The field starts with the provider id as its prompt; the key is
 /// never read back out of the file, only written.
+#[cfg(feature = "octet")]
 struct SignIn {
     entry: crate::octet::credentials::Entry,
     key: Entity<TextInput>,
@@ -2007,8 +2009,29 @@ impl ChatView {
         if self.is_running() || self.loading_history {
             self.push_notice(
                 Tone::Info,
-                "Wait until pi finishes, then compact.".to_string(),
+                format!("Wait until {} finishes, then compact.", self.backend_name()),
             );
+            return;
+        }
+        #[cfg(feature = "octet")]
+        if let Connection::Octet(handle) = &self.connection {
+            // octet writes the compaction record itself; the transcript is
+            // read again from it, so the row shows the real summary.
+            let instructions = Some(instructions.to_string()).filter(|text| !text.is_empty());
+            match handle.compact(instructions) {
+                Ok(()) => {
+                    self.compacting = true;
+                    self.rows.push(Row::Summary {
+                        kind: SummaryKind::Compaction,
+                        state: SummaryState::Running,
+                        summary: String::new(),
+                        tokens_before: None,
+                        tokens_after: None,
+                        expanded: false,
+                    });
+                }
+                Err(error) => self.push_notice(Tone::Error, error),
+            }
             return;
         }
         let mut command = json!({ "type": "compact" });
@@ -2028,6 +2051,15 @@ impl ChatView {
                 });
             }
             Err(error) => self.push_notice(Tone::Error, error),
+        }
+    }
+
+    /// What the running agent is called in a notice: octet or pi.
+    fn backend_name(&self) -> &'static str {
+        if matches!(self.connection, Connection::Octet(_)) {
+            "octet"
+        } else {
+            "pi"
         }
     }
 
@@ -2525,6 +2557,7 @@ impl ChatView {
             highlighted: self.current_model_index(cx).unwrap_or(0),
             scroll: ScrollHandle::new(),
             scroll_to_highlight: true,
+            #[cfg(feature = "octet")]
             sign_in: None,
             _filter_subscription: filter_subscription,
         });
@@ -2591,6 +2624,7 @@ impl ChatView {
             return;
         };
         // The key field is open: Enter submits the key, not a model.
+        #[cfg(feature = "octet")]
         if picker.sign_in.is_some() {
             self.commit_sign_in(cx);
             return;
@@ -3622,6 +3656,7 @@ impl ChatView {
     fn render_model_picker(&self, picker: &ModelPicker, cx: &mut Context<Self>) -> AnyElement {
         let colors = cx.theme().colors.clone();
         // Signing in replaces the list: one provider, one key, Enter to save.
+        #[cfg(feature = "octet")]
         if let Some(sign_in) = &picker.sign_in {
             return self.render_sign_in(sign_in, &colors, cx);
         }

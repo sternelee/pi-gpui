@@ -64,6 +64,9 @@ impl Bridge {
             // The tree moved: the UI reloads the transcript from the store. A
             // pi record would only echo it back to a process that is not there.
             OctetEvent::TreeMoved { .. } => Vec::new(),
+            // The compaction record is in the store already: the UI reloads
+            // the branch from it and shows the summary as a row there.
+            OctetEvent::Compacted { .. } => Vec::new(),
             // The tool row and the approval card already say what happened; a
             // separate notice would repeat them.
             OctetEvent::Denied { .. } => Vec::new(),

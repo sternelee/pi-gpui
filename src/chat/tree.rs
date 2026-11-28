@@ -121,6 +121,7 @@ pub(super) fn flatten(data: &Value) -> (Vec<TreeLine>, Option<usize>) {
 
 /// Flattens a stored octet session. The tree's own view of it, without the
 /// session: ids, parents, what each row says, and which path leads to the head.
+#[cfg(feature = "octet")]
 pub(super) fn from_session(
     entries: &[crate::octet::history::Entry_],
     labels: &std::collections::BTreeMap<String, String>,

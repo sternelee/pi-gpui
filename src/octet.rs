@@ -85,6 +85,11 @@ pub enum OctetEvent {
     TreeMoved {
         editor_text: Option<String>,
     },
+    /// Older history was replaced by a summary octet wrote and stored.
+    Compacted {
+        summary: String,
+        cost_microdollars: Option<u64>,
+    },
     /// A tool wants this exact effect approved by the user.
     Approval(ApprovalRequest),
     /// The turn ended. `aborted` when the user stopped it.
@@ -284,7 +289,8 @@ pub fn debug_turn(prompt: String) {
             }
             OctetEvent::ToolFinished { .. }
             | OctetEvent::TurnFinished
-            | OctetEvent::TreeMoved { .. } => {}
+            | OctetEvent::TreeMoved { .. }
+            | OctetEvent::Compacted { .. } => {}
         }
     }
     println!("\npi-gpui: session {}", session_file.display());

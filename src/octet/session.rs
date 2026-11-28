@@ -21,6 +21,8 @@ enum Command {
     /// Moves the session's head to a stored entry, optionally summarizing the
     /// branch being left.
     Navigate { id: String, summarize: bool },
+    /// Replaces the older history with a summary octet writes.
+    Compact { instructions: Option<String> },
 }
 
 /// A handle to a running octet session. Cloning is cheap; dropping the last
@@ -51,6 +53,11 @@ impl SessionHandle {
             id: id.into(),
             summarize,
         })
+    }
+
+    /// Compacts the session's history into a summary, as `/compact` does.
+    pub fn compact(&self, instructions: Option<String>) -> Result<(), String> {
+        self.send(Command::Compact { instructions })
     }
 
     fn send(&self, command: Command) -> Result<(), String> {
@@ -98,6 +105,29 @@ pub fn start(config: SessionConfig) -> (SessionHandle, UnboundedReceiver<OctetEv
                 Command::Steer(prompt) => prompt,
                 // Nothing is running: a cancel is a no-op.
                 Command::Cancel => continue,
+                Command::Compact { instructions } => {
+                    let result = agent
+                        .compact_session_with_instructions(
+                            instructions.as_deref(),
+                            octet_agent::CancellationToken::default(),
+                            |_| {},
+                        )
+                        .await;
+                    match result {
+                        Ok(compaction) => report(
+                            &mut events,
+                            OctetEvent::Compacted {
+                                summary: compaction.summary,
+                                cost_microdollars: compaction.cost_microdollars,
+                            },
+                        ),
+                        Err(error) => report(
+                            &mut events,
+                            OctetEvent::Failed(format!("could not compact: {error}")),
+                        ),
+                    }
+                    continue;
+                }
                 Command::Navigate { id, summarize } => {
                     let result = agent
                         .navigate_session_tree_with_summary(
@@ -162,10 +192,10 @@ pub fn start(config: SessionConfig) -> (SessionHandle, UnboundedReceiver<OctetEv
                                 )));
                             }
                         }
-                        // Moving the head mid-turn would strand the running
-                        // run; the UI only offers it when idle, and says so if
-                        // it slips through.
-                        Some(Command::Navigate { .. }) => {
+                        // Both move what the run is built on; the UI only
+                        // offers them when idle, and says so if one slips
+                        // through.
+                        Some(Command::Compact { .. } | Command::Navigate { .. }) => {
                             report(
                                 &mut events,
                                 OctetEvent::Failed(
