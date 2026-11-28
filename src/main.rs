@@ -85,19 +85,6 @@ fn main() {
         #[cfg(feature = "octet")]
         return;
     }
-    // octet's own CLI, for the panel that is next: `--octet-cli update` etc.
-    if std::env::args().nth(1).as_deref() == Some("--octet-cli") {
-        let args: Vec<String> = std::env::args().skip(2).collect();
-        #[cfg(feature = "octet")]
-        octet::debug_cli(args);
-        #[cfg(not(feature = "octet"))]
-        {
-            let _ = args;
-            eprintln!("pi-gpui: built without the octet backend (--features octet)");
-            std::process::exit(2);
-        }
-        return;
-    }
     // One octet turn without the window: the backend's own check while it is
     // built (docs/OCTET_BACKEND.md). Reads the route from the environment.
     if std::env::args().nth(1).as_deref() == Some("--octet-turn") {
@@ -164,6 +151,10 @@ fn main() {
         url_sender.unbounded_send(urls).ok();
     });
     app.run(move |cx: &mut App| {
+        // Before any agent exists: a key saved by the app's own sign-in has to
+        // be in the environment when octet's catalog reads it.
+        #[cfg(feature = "octet")]
+        octet::credentials::apply();
         settings::init(cx);
         text_input::bind_keys(cx);
         chat::bind_keys(cx);

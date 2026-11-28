@@ -67,7 +67,9 @@ fn credential(catalog: &ModelCatalog, provider: &str) -> (bool, Option<String>) 
     };
     match &endpoint.auth {
         Auth::BearerEnv { var } | Auth::HeaderEnv { var, .. } => {
-            if std::env::var_os(var).is_some() {
+            // The app's own key counts even before it reaches the environment,
+            // so the picker does not call a signed-in provider unconfigured.
+            if std::env::var_os(var).is_some() || super::credentials::has_stored(provider) {
                 (true, None)
             } else {
                 (false, Some(var.clone()))

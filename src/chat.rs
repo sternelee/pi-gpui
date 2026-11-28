@@ -187,7 +187,19 @@ struct ModelPicker {
     highlighted: usize,
     scroll: ScrollHandle,
     scroll_to_highlight: bool,
+    /// The key field, when a provider is being signed in to instead of a model
+    /// being picked. `None` is the normal, filtered list.
+    sign_in: Option<SignIn>,
     _filter_subscription: Subscription,
+}
+
+/// A sign-in in progress in the model picker: the provider's row, and the key
+/// being typed. The field starts with the provider id as its prompt; the key is
+/// never read back out of the file, only written.
+struct SignIn {
+    entry: crate::octet::credentials::Entry,
+    key: Entity<TextInput>,
+    _subscription: Subscription,
 }
 
 enum Connection {
@@ -1041,12 +1053,12 @@ impl ChatView {
         if scripted.is_none()
             && let Ok(choices) = crate::octet::models::choices()
             && let Some(choice) = choices.iter().find(|choice| choice.id == chosen)
-            && let Some(variable) = &choice.needs
+            && choice.needs.is_some()
         {
             self.push_notice(
                 Tone::Warning,
                 format!(
-                    "No {variable} in this session's environment. Sign in with `octet --login {}`, or export {variable}, then reload (⌘⇧R).",
+                    "No key for {}. Open the model picker (⌘⇧M) and use Add key, then reload (⌘⇧R).",
                     choice.provider
                 ),
             );
@@ -1136,8 +1148,16 @@ impl ChatView {
                         let rules = this.plugins.read(cx).session_link_rules().to_vec();
                         let branch = view.active_branch();
                         let mut rows = octet_history_rows(&branch, &rules);
-                        // Notices that arrived during startup stay after the history.
-                        rows.append(&mut this.rows);
+                        // The read is the whole transcript of the branch the
+                        // head points at, so nothing older survives it. Only
+                        // notices (a missing key, a failed tool) are kept: they
+                        // are not part of the session file and arrived during
+                        // this run.
+                        let notices: Vec<Row> = std::mem::take(&mut this.rows)
+                            .into_iter()
+                            .filter(|row| matches!(row, Row::Notice { .. }))
+                            .collect();
+                        rows.extend(notices);
                         this.rows = rows;
                         this.tool_rows.clear();
                         this.active_assistant = None;
@@ -2505,6 +2525,7 @@ impl ChatView {
             highlighted: self.current_model_index(cx).unwrap_or(0),
             scroll: ScrollHandle::new(),
             scroll_to_highlight: true,
+            sign_in: None,
             _filter_subscription: filter_subscription,
         });
         let mut commands = vec![json!({ "type": "get_available_thinking_levels" })];
@@ -2569,6 +2590,11 @@ impl ChatView {
         let Some(picker) = &self.model_picker else {
             return;
         };
+        // The key field is open: Enter submits the key, not a model.
+        if picker.sign_in.is_some() {
+            self.commit_sign_in(cx);
+            return;
+        }
         let highlighted = picker.highlighted;
         if let Some(model) = self.filtered_models(cx).get(highlighted).cloned() {
             self.select_model(model, window, cx);
@@ -2596,6 +2622,101 @@ impl ChatView {
             "provider": model.provider,
             "modelId": model.id,
         })]);
+        cx.notify();
+    }
+
+    /// Opens the key field for a provider instead of the model list. octet's
+    /// agents read the key from the environment, so signing in here is the
+    /// whole flow: no second process, no terminal.
+    #[cfg(feature = "octet")]
+    fn start_sign_in(
+        &mut self,
+        entry: crate::octet::credentials::Entry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(picker) = &mut self.model_picker else {
+            return;
+        };
+        let placeholder = format!("{} key", entry.label);
+        let key = cx.new(|cx| {
+            let mut input = TextInput::single_line(placeholder.as_str(), cx);
+            // A key is one opaque token: shown masked, never wrapped.
+            input.set_masked(true, cx);
+            input
+        });
+        // The field's own edits only need a repaint; Enter is handled by the
+        // picker's `confirm_model`, which submits the key while it is open.
+        let subscription = cx.observe(&key, |_, _, cx| cx.notify());
+        window.focus(&key.read(cx).focus_handle(cx), cx);
+        picker.sign_in = Some(SignIn {
+            entry,
+            key,
+            _subscription: subscription,
+        });
+        cx.notify();
+    }
+
+    #[cfg(feature = "octet")]
+    fn back_to_models(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(picker) = &mut self.model_picker else {
+            return;
+        };
+        picker.sign_in = None;
+        window.focus(&picker.filter.read(cx).focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    /// Stores the typed key, then reopens the model list over octet's catalog so
+    /// the provider shows as signed in.
+    #[cfg(feature = "octet")]
+    fn commit_sign_in(&mut self, cx: &mut Context<Self>) {
+        let Some(picker) = &mut self.model_picker else {
+            return;
+        };
+        let Some(sign_in) = &picker.sign_in else {
+            return;
+        };
+        let key = sign_in.key.read(cx).text();
+        let entry = sign_in.entry.clone();
+        match crate::octet::credentials::store(&entry, key.as_ref()) {
+            Ok(()) => {
+                picker.sign_in = None;
+                self.refresh_octet_models(cx);
+                self.push_notice(Tone::Info, format!("Signed in to {}.", entry.label));
+            }
+            Err(error) => self.push_notice(Tone::Error, error),
+        }
+        cx.notify();
+    }
+
+    #[cfg(feature = "octet")]
+    fn sign_out(&mut self, entry: crate::octet::credentials::Entry, cx: &mut Context<Self>) {
+        match crate::octet::credentials::sign_out(&entry) {
+            Ok(()) => {
+                self.push_notice(Tone::Info, format!("Signed out of {}.", entry.label));
+                self.refresh_octet_models(cx);
+            }
+            Err(error) => self.push_notice(Tone::Error, error),
+        }
+        cx.notify();
+    }
+
+    /// Re-reads octet's catalog: `available` on every choice comes from the
+    /// environment, which a sign-in or sign-out just changed.
+    #[cfg(feature = "octet")]
+    fn refresh_octet_models(&mut self, cx: &mut Context<Self>) {
+        self.available_models = crate::octet::models::choices().ok().map(|choices| {
+            choices
+                .into_iter()
+                .map(|choice| ModelInfo {
+                    provider: SharedString::from(choice.provider),
+                    id: SharedString::from(choice.id),
+                    name: SharedString::from(choice.name),
+                    context_window: Some(choice.context_window),
+                })
+                .collect()
+        });
         cx.notify();
     }
 
@@ -3500,25 +3621,80 @@ impl ChatView {
 
     fn render_model_picker(&self, picker: &ModelPicker, cx: &mut Context<Self>) -> AnyElement {
         let colors = cx.theme().colors.clone();
+        // Signing in replaces the list: one provider, one key, Enter to save.
+        if let Some(sign_in) = &picker.sign_in {
+            return self.render_sign_in(sign_in, &colors, cx);
+        }
         let models = self.filtered_models(cx);
         let highlighted = picker.highlighted.min(models.len().saturating_sub(1));
 
         let mut rows: Vec<AnyElement> = Vec::new();
         let mut highlighted_child = 0;
         let mut provider: Option<SharedString> = None;
+        // octet's catalog, with the key the app would store for each provider.
+        #[cfg(feature = "octet")]
+        let accounts = crate::octet::credentials::known();
         for (index, model) in models.iter().enumerate() {
             if provider.as_ref() != Some(&model.provider) {
                 provider = Some(model.provider.clone());
+                let header = Label::new(model.provider.to_uppercase())
+                    .size(LabelSize::XSmall)
+                    .color(Color::Placeholder);
+                #[cfg(feature = "octet")]
+                let header = {
+                    let account = accounts
+                        .iter()
+                        .find(|entry| entry.provider == model.provider.as_ref())
+                        .cloned();
+                    match account {
+                        Some(entry) if crate::octet::credentials::signed_in(&entry) => h_flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .child(header)
+                            .child(
+                                Icon::new(IconName::Check)
+                                    .size(IconSize::XSmall)
+                                    .color(Color::Success),
+                            )
+                            .child(div().flex_1())
+                            .child(
+                                Button::new(
+                                    ElementId::Name(
+                                        format!("sign-out:{}", entry.provider).into(),
+                                    ),
+                                    "Sign out",
+                                )
+                                .size(ButtonSize::Compact)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.sign_out(entry.clone(), cx)
+                                })),
+                            )
+                            .into_any_element(),
+                        Some(entry) => h_flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .child(header)
+                            .child(div().flex_1())
+                            .child(
+                                Button::new(
+                                    ElementId::Name(format!("sign-in:{}", entry.provider).into()),
+                                    "Add key",
+                                )
+                                .size(ButtonSize::Compact)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.start_sign_in(entry.clone(), window, cx)
+                                })),
+                            )
+                            .into_any_element(),
+                        None => header.into_any_element(),
+                    }
+                };
                 rows.push(
                     div()
                         .px(px(8.))
                         .pt(px(if index == 0 { 2. } else { 8. }))
                         .pb(px(2.))
-                        .child(
-                            Label::new(model.provider.to_uppercase())
-                                .size(LabelSize::XSmall)
-                                .color(Color::Placeholder),
-                        )
+                        .child(header)
                         .into_any_element(),
                 );
             }
@@ -3657,6 +3833,96 @@ impl ChatView {
                         )),
                 )
             })
+            .into_any_element()
+    }
+
+    /// The sign-in form in the picker: which provider, the key field, and what
+    /// happens to the key.
+    #[cfg(feature = "octet")]
+    fn render_sign_in(
+        &self,
+        sign_in: &SignIn,
+        colors: &crate::ui::ThemeColors,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let entry = sign_in.entry.clone();
+        let back_entry = entry.clone();
+        v_flex()
+            .id("model-picker")
+            .key_context(MODEL_PICKER_CONTEXT)
+            .w(px(380.))
+            .mb(px(6.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(colors.border)
+            .bg(colors.elevated_surface_background)
+            .shadow_lg()
+            .occlude()
+            .on_action(cx.listener(Self::confirm_model))
+            .on_action(cx.listener(Self::dismiss_model_picker))
+            .on_mouse_down_out(
+                cx.listener(|this, _, window, cx| this.close_model_picker(window, cx)),
+            )
+            .child(
+                h_flex()
+                    .gap(px(6.))
+                    .px(px(10.))
+                    .py(px(8.))
+                    .border_b_1()
+                    .border_color(colors.border_variant)
+                    .child(
+                        IconButton::new("sign-in-back", IconName::Close)
+                            .size(ButtonSize::Compact)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                // The provider row is gone once the form opens;
+                                // going back just restores the list.
+                                let _ = &back_entry;
+                                this.back_to_models(window, cx)
+                            })),
+                    )
+                    .child(
+                        Label::new(format!("Sign in to {}", entry.label))
+                            .size(LabelSize::Small)
+                            .weight(FontWeight::MEDIUM),
+                    ),
+            )
+            .child(div().px(px(10.)).py(px(8.)).child(sign_in.key.clone()))
+            .child(
+                div()
+                    .px(px(12.))
+                    .pb(px(8.))
+                    .child(
+                        Label::new(format!(
+                            "The key is saved in this app's data folder, readable only by you, and handed to octet as {}.",
+                            entry.variable
+                        ))
+                        .size(LabelSize::XSmall)
+                        .color(Color::Placeholder),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .gap(px(6.))
+                    .justify_end()
+                    .px(px(10.))
+                    .py(px(8.))
+                    .border_t_1()
+                    .border_color(colors.border_variant)
+                    .child(
+                        Button::new("sign-in-cancel", "Cancel")
+                            .size(ButtonSize::Compact)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.back_to_models(window, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new("sign-in-save", "Sign in")
+                            .size(ButtonSize::Compact)
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.commit_sign_in(cx)),
+                            ),
+                    ),
+            )
             .into_any_element()
     }
 
