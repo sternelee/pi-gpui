@@ -151,12 +151,15 @@ compiled behind `--no-default-features` until stage 5 deletes it.
      branch; **sign-in and sign-out** in the model picker, backed by the app's
      own `credentials.json` and the process environment, with no `octet` CLI
      involved (`src/octet/credentials.rs`).
-   - next, in order: **compaction** and the **usage / context ring** from
-     octet's own records, then the sidebar and search on octet's store, rename
-     and `/fork` / `/clone` through `Session`.
+     Also done: **compaction** (`/compact`, ⌘⇧C) through
+     `compact_session_with_instructions`, **usage and the context ring** from
+     the session's usage records and `request_context_breakdown`, the
+     **sidebar** listing octet's sessions, and **session search** (⌘⇧F) over
+     each session's active branch.
+   - next, in order: rename and `/fork` / `/clone` through `Session`, then
+     custom providers from octet's config and reasoning levels (`/thinking`).
    - later: extension install and `octet update` (the only flows left that
-     need a subprocess, since the crate exposes no library entry point), custom
-     providers from octet's config, reasoning levels (`/thinking`).
+     need a subprocess, since the crate exposes no library entry point).
 5. **Remove pi**: delete `src/pi.rs`, `pi_updates.rs`, the pi process path in
    `jsonl.rs`, the pi RPC branches in `chat.rs` (`get_state`, `get_messages`,
    `set_model`, `abort`, `get_session_stats`, tree, compaction),
@@ -291,8 +294,9 @@ So the tree does not need a round trip the way pi's did (`extensions/pi-gpui-bri
   which has no fork command wired here yet.
 - **Compaction** (`/compact`, ⌘⇧C) and the **usage / context ring** (`/cost`,
   `/status`) still go through pi's RPC and are refused on octet.
-- The **sidebar and search** still read pi's session JSONL; the octet catalog
-  reader (`sessions::list`) exists but is not shown.
+- **Rename**, **`/fork`** and **`/clone`** still go through pi's RPC and are
+  refused on an octet session; octet's `Session` has the fork and label APIs
+  but the UI paths are not wired.
 - **Extension install and update**: no UI yet. Sign-in and sign-out are done
   in the model picker; those two have no library entry point in the crate, so
   they would need a subprocess and a panel to show its output.
