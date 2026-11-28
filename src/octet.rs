@@ -240,34 +240,6 @@ pub fn fresh_session_file(workspace: &std::path::Path) -> PathBuf {
     path
 }
 
-#[cfg(test)]
-mod session_file_tests {
-    use super::*;
-
-    #[test]
-    fn a_fresh_path_ignores_the_pinned_session_and_avoids_existing_files() {
-        let workspace = std::env::temp_dir().join(format!(
-            "pi-gpui-fresh-{}-{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        std::fs::create_dir_all(&workspace).unwrap();
-        let directory = sessions::workspace_dir(&workspace);
-        std::fs::create_dir_all(&directory).unwrap();
-        // The pinned file must not be handed out as a new session.
-        unsafe { std::env::set_var("OCTET_SESSION_FILE", directory.join("pinned.jsonl")) };
-        let first = fresh_session_file(&workspace);
-        assert!(!first.to_string_lossy().contains("pinned"));
-        // A path already taken gets a suffix instead of colliding.
-        std::fs::write(&first, b"").unwrap();
-        let second = fresh_session_file(&workspace);
-        assert_ne!(first, second);
-        assert!(!second.exists());
-        unsafe { std::env::remove_var("OCTET_SESSION_FILE") };
-        std::fs::remove_dir_all(&workspace).ok();
-    }
-}
-
 /// One turn printed to the terminal: `cargo run --features octet -- --octet-turn "hi"`.
 pub fn debug_turn(prompt: String) {
     use std::io::Write as _;
@@ -376,5 +348,33 @@ pub fn debug_sessions(workspace: PathBuf) {
             session.entries, session.title
         );
         println!("{:>14}  {}", "", session.path.display());
+    }
+}
+
+#[cfg(test)]
+mod session_file_tests {
+    use super::*;
+
+    #[test]
+    fn a_fresh_path_ignores_the_pinned_session_and_avoids_existing_files() {
+        let workspace = std::env::temp_dir().join(format!(
+            "pi-gpui-fresh-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::create_dir_all(&workspace).unwrap();
+        let directory = sessions::workspace_dir(&workspace);
+        std::fs::create_dir_all(&directory).unwrap();
+        // The pinned file must not be handed out as a new session.
+        unsafe { std::env::set_var("OCTET_SESSION_FILE", directory.join("pinned.jsonl")) };
+        let first = fresh_session_file(&workspace);
+        assert!(!first.to_string_lossy().contains("pinned"));
+        // A path already taken gets a suffix instead of colliding.
+        std::fs::write(&first, b"").unwrap();
+        let second = fresh_session_file(&workspace);
+        assert_ne!(first, second);
+        assert!(!second.exists());
+        unsafe { std::env::remove_var("OCTET_SESSION_FILE") };
+        std::fs::remove_dir_all(&workspace).ok();
     }
 }

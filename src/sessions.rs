@@ -42,18 +42,18 @@ fn octet_summaries(workspace: &Path, limit: usize) -> Vec<SessionSummary> {
     crate::octet::sessions::list(workspace)
         .into_iter()
         .take(limit)
-        .filter_map(|session| {
+        .map(|session| {
             let fallback = fs::metadata(&session.path)
                 .and_then(|metadata| metadata.modified())
                 .unwrap_or(SystemTime::UNIX_EPOCH);
-            Some(SessionSummary {
+            SessionSummary {
                 modified: session
                     .updated_unix_ms
                     .and_then(|ms| SystemTime::UNIX_EPOCH.checked_add(Duration::from_millis(ms)))
                     .unwrap_or(fallback),
                 path: session.path,
                 title: session.title,
-            })
+            }
         })
         .collect()
 }

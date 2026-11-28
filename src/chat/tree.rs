@@ -41,6 +41,7 @@ pub(super) struct TreeLine {
     pub id: String,
     /// The entry this one follows, for a backend whose fork cuts after an
     /// entry rather than before the next one.
+    #[cfg_attr(not(feature = "octet"), allow(dead_code))]
     pub parent: Option<String>,
     pub kind: NodeKind,
     /// Full text, for the preview and for editing a user message again.

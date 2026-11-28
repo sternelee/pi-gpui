@@ -2942,17 +2942,17 @@ impl HubView {
         // octet records no session name, so the app keeps it: the row reads
         // this map, and opening the session does not undo it.
         #[cfg(feature = "octet")]
-        if crate::octet::enabled() {
-            if let Some(file) = row.file.clone() {
-                self.session_names.insert(file.clone(), name.clone());
-                self.save(cx);
-                self.load_sessions(&row.workspace, cx);
-                if let Some(view) = &row.open_chat {
-                    view.update(cx, |chat, _| chat.set_session_name(name.clone()));
-                }
-                cx.notify();
-                return;
+        if crate::octet::enabled()
+            && let Some(file) = row.file.clone()
+        {
+            self.session_names.insert(file, name.clone());
+            self.save(cx);
+            self.load_sessions(&row.workspace, cx);
+            if let Some(view) = &row.open_chat {
+                view.update(cx, |chat, _| chat.set_session_name(name.clone()));
             }
+            cx.notify();
+            return;
         }
         if let Some(view) = &row.open_chat {
             view.update(cx, |chat, _| chat.rename(&name));

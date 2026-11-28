@@ -670,6 +670,7 @@ impl ChatView {
 
     /// Shows `name` as this session's title, without asking the backend: the
     /// sidebar already stored the name it gave this session.
+    #[cfg(feature = "octet")]
     pub fn set_session_name(&mut self, name: String) {
         self.session_name = Some(name);
     }
@@ -689,6 +690,7 @@ impl ChatView {
 
     /// A fork at a tree row: combined with [`Self::clone_session`], the only
     /// two paths that create a session.
+    #[cfg(feature = "octet")]
     fn fork_at(
         &mut self,
         checkpoint: Option<String>,

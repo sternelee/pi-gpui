@@ -111,10 +111,7 @@ fn model_key(text: &str) -> Option<String> {
         let value = rest.trim().trim_end_matches(',');
         let value = match value.strip_prefix('"').and_then(|v| v.strip_suffix('"')) {
             Some(quoted) => quoted,
-            None => match value.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')) {
-                Some(quoted) => quoted,
-                None => return None,
-            },
+            None => value.strip_prefix('\'').and_then(|v| v.strip_suffix('\''))?,
         };
         if value.is_empty() {
             return None;
