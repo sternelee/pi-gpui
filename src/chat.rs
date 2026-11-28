@@ -1142,6 +1142,8 @@ impl ChatView {
                         this.tool_rows.clear();
                         this.active_assistant = None;
                         this.markdown_cache.clear();
+                        this.selection
+                            .update(cx, |selection, cx| selection.clear(cx));
                         this.history_loaded = true;
                     }
                     // A brand-new session has no file yet: nothing to show, and
