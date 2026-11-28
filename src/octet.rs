@@ -9,6 +9,7 @@ pub mod bridge;
 pub mod credentials;
 pub mod history;
 pub mod models;
+pub mod reasoning;
 pub mod session;
 pub mod sessions;
 
@@ -90,6 +91,8 @@ pub enum OctetEvent {
     Compacted,
     /// The session's token totals and the next request's size.
     Usage(history::Totals),
+    /// The reasoning level the agent is now using.
+    Reasoning(String),
     /// A fork was written: a new session file the UI opens, and the user
     /// message the fork cut before (back to the composer).
     Forked {
@@ -342,6 +345,7 @@ pub fn debug_turn(prompt: String) {
             | OctetEvent::TreeMoved { .. }
             | OctetEvent::Compacted
             | OctetEvent::Usage(_)
+            | OctetEvent::Reasoning(_)
             | OctetEvent::Forked { .. } => {}
         }
     }

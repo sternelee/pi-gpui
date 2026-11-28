@@ -1069,6 +1069,19 @@ impl ChatView {
             },
         };
         self.octet_model = Some(SharedString::from(chosen.clone()));
+        // The thinking levels are the model's own; pi's list does not apply.
+        self.thinking_levels = if scripted.is_some() {
+            Vec::new()
+        } else {
+            crate::octet::models::resolve(&chosen)
+                .map(|model| {
+                    crate::octet::reasoning::levels(&model)
+                        .into_iter()
+                        .map(|level| SharedString::from(level.value))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
         self.model = Some(ModelInfo {
             provider: SharedString::from(model.spec.endpoint.0.clone()),
             id: SharedString::from(chosen.clone()),
@@ -1169,6 +1182,15 @@ impl ChatView {
                                 workspace,
                                 file: file.clone(),
                             });
+                        })
+                        .ok();
+                        continue;
+                    }
+                    // The agent took the level; the picker shows it.
+                    crate::octet::OctetEvent::Reasoning(value) => {
+                        this.update(cx, |this, cx| {
+                            this.thinking_level = Some(value);
+                            cx.notify();
                         })
                         .ok();
                         continue;
@@ -2694,11 +2716,18 @@ impl ChatView {
             sign_in: None,
             _filter_subscription: filter_subscription,
         });
-        let mut commands = vec![json!({ "type": "get_available_thinking_levels" })];
-        if self.available_models.is_none() {
-            commands.push(json!({ "type": "get_available_models" }));
+        // octet's levels came with the model; only pi asks its process.
+        #[cfg(feature = "octet")]
+        let on_octet = matches!(self.connection, Connection::Octet(_));
+        #[cfg(not(feature = "octet"))]
+        let on_octet = false;
+        if !on_octet {
+            let mut commands = vec![json!({ "type": "get_available_thinking_levels" })];
+            if self.available_models.is_none() {
+                commands.push(json!({ "type": "get_available_models" }));
+            }
+            self.send_all(commands);
         }
-        self.send_all(commands);
         cx.notify();
     }
 
@@ -2889,6 +2918,14 @@ impl ChatView {
 
     fn select_thinking_level(&mut self, level: SharedString, cx: &mut Context<Self>) {
         self.thinking_level = Some(level.to_string());
+        #[cfg(feature = "octet")]
+        if let Connection::Octet(handle) = &self.connection {
+            if let Err(error) = handle.set_reasoning(level.to_string()) {
+                self.push_notice(Tone::Error, error);
+            }
+            cx.notify();
+            return;
+        }
         self.send_all([json!({ "type": "set_thinking_level", "level": level })]);
         cx.notify();
     }

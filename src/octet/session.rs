@@ -23,6 +23,8 @@ enum Command {
     Navigate { id: String, summarize: bool },
     /// Replaces the older history with a summary octet writes.
     Compact { instructions: Option<String> },
+    /// Changes the reasoning level of the running agent.
+    Reason(String),
     /// Copies the branch up to an entry (`None`: the whole session) into a
     /// new session file, which the UI then opens.
     Fork {
@@ -74,6 +76,11 @@ impl SessionHandle {
     /// context ring and `/session`.
     pub fn report_usage(&self) -> Result<(), String> {
         self.send(Command::Usage)
+    }
+
+    /// Sets the reasoning level the agent sends with each request.
+    pub fn set_reasoning(&self, value: impl Into<String>) -> Result<(), String> {
+        self.send(Command::Reason(value.into()))
     }
 
     /// Copies the branch ending at `checkpoint` (the whole session when
@@ -131,6 +138,8 @@ pub fn start(config: SessionConfig) -> (SessionHandle, UnboundedReceiver<OctetEv
             config.workspace.display(),
             config.session_file.display()
         );
+        // A reasoning level picked while a turn runs is applied when it ends.
+        let mut pending_reasoning: Option<String> = None;
         while let Some(command) = commands.next().await {
             let prompt = match command {
                 Command::Prompt(prompt) => prompt,
@@ -145,6 +154,16 @@ pub fn start(config: SessionConfig) -> (SessionHandle, UnboundedReceiver<OctetEv
                         breakdown.as_ref(),
                     );
                     report(&mut events, OctetEvent::Usage(usage));
+                    continue;
+                }
+                Command::Reason(value) => {
+                    match agent.set_reasoning(crate::octet::reasoning::config(&value)) {
+                        Ok(()) => report(&mut events, OctetEvent::Reasoning(value)),
+                        Err(error) => report(
+                            &mut events,
+                            OctetEvent::Failed(format!("could not set the thinking level: {error}")),
+                        ),
+                    }
                     continue;
                 }
                 Command::Fork {
@@ -270,6 +289,12 @@ pub fn start(config: SessionConfig) -> (SessionHandle, UnboundedReceiver<OctetEv
                                 ),
                             );
                         }
+                        // The level is applied between turns: the agent is
+                        // borrowed by the running turn, and a mid-request
+                        // change would not reach the request under way.
+                        Some(Command::Reason(value)) => {
+                            pending_reasoning = Some(value);
+                        }
                         Some(Command::Usage) => {
                             report(
                                 &mut events,
@@ -282,6 +307,15 @@ pub fn start(config: SessionConfig) -> (SessionHandle, UnboundedReceiver<OctetEv
                 }
             };
             drop(run);
+            if let Some(value) = pending_reasoning.take() {
+                match agent.set_reasoning(crate::octet::reasoning::config(&value)) {
+                    Ok(()) => report(&mut events, OctetEvent::Reasoning(value)),
+                    Err(error) => report(
+                        &mut events,
+                        OctetEvent::Failed(format!("could not set the thinking level: {error}")),
+                    ),
+                }
+            }
             let aborted = aborted || matches!(reason, Some(Reason::Aborted | Reason::Failed));
             let failed = matches!(reason, Some(Reason::Failed));
             report(&mut events, OctetEvent::Settled { aborted });
