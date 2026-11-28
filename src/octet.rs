@@ -7,6 +7,7 @@
 
 pub mod bridge;
 pub mod credentials;
+pub mod custom;
 pub mod history;
 pub mod models;
 pub mod reasoning;

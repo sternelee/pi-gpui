@@ -160,6 +160,8 @@ fn details_expanded(cx: &App) -> bool {
 #[derive(Clone, PartialEq)]
 struct ModelInfo {
     provider: SharedString,
+    /// The provider's display name; equals `provider` when it has none.
+    provider_label: SharedString,
     id: SharedString,
     name: SharedString,
     context_window: Option<u64>,
@@ -171,6 +173,7 @@ impl ModelInfo {
         let id = value["id"].as_str()?;
         Some(Self {
             provider: SharedString::from(provider.to_string()),
+            provider_label: SharedString::from(provider.to_string()),
             id: SharedString::from(id.to_string()),
             name: SharedString::from(value["name"].as_str().unwrap_or(id).to_string()),
             context_window: value["contextWindow"].as_u64(),
@@ -1086,6 +1089,17 @@ impl ChatView {
         };
         self.model = Some(ModelInfo {
             provider: SharedString::from(model.spec.endpoint.0.clone()),
+            // The label a custom provider declared, when it has one.
+            provider_label: SharedString::from(
+                crate::octet::models::catalog()
+                    .ok()
+                    .and_then(|catalog| {
+                        catalog
+                            .endpoint_label(&model.spec.endpoint)
+                            .map(str::to_string)
+                    })
+                    .unwrap_or_else(|| model.spec.endpoint.0.clone()),
+            ),
             id: SharedString::from(chosen.clone()),
             name: SharedString::from(
                 model
@@ -1103,6 +1117,7 @@ impl ChatView {
                     .into_iter()
                     .map(|choice| ModelInfo {
                         provider: SharedString::from(choice.provider),
+                        provider_label: SharedString::from(choice.provider_label),
                         id: SharedString::from(choice.id),
                         name: SharedString::from(choice.name),
                         context_window: Some(choice.context_window),
@@ -2909,6 +2924,7 @@ impl ChatView {
                 .into_iter()
                 .map(|choice| ModelInfo {
                     provider: SharedString::from(choice.provider),
+                    provider_label: SharedString::from(choice.provider_label),
                     id: SharedString::from(choice.id),
                     name: SharedString::from(choice.name),
                     context_window: Some(choice.context_window),
@@ -3844,7 +3860,9 @@ impl ChatView {
         for (index, model) in models.iter().enumerate() {
             if provider.as_ref() != Some(&model.provider) {
                 provider = Some(model.provider.clone());
-                let header = Label::new(model.provider.to_uppercase())
+                // The endpoint's own name when one is set (a custom
+                // provider's label), uppercased like the built-in headings.
+                let header = Label::new(model.provider_label.to_uppercase())
                     .size(LabelSize::XSmall)
                     .color(Color::Placeholder);
                 #[cfg(feature = "octet")]

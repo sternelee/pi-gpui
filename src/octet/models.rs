@@ -19,6 +19,8 @@ pub struct Choice {
     pub name: String,
     /// The endpoint (provider) id.
     pub provider: String,
+    /// The endpoint's display name: a custom provider's label, else its id.
+    pub provider_label: String,
     pub context_window: u64,
     /// False when the provider's credential is visibly missing.
     pub available: bool,
@@ -27,8 +29,77 @@ pub struct Choice {
 }
 
 /// octet's bundled catalog.
+/// octet's built-in catalog with the custom providers from its registry file
+/// merged in, so a model the user declared resolves like any other.
 pub fn catalog() -> Result<ModelCatalog, String> {
+    if let Some(catalog) = super::custom::catalog()? {
+        return Ok(catalog);
+    }
     ModelCatalog::builtin().map_err(|error| format!("octet's model catalog: {error}"))
+}
+
+/// The built-in catalog's own entries, for merging with a custom registry.
+///
+/// A resolved `ModelCatalog` cannot be turned back into configuration, but its
+/// models and their endpoints are public, which is everything a config needs.
+pub fn builtin_config() -> Result<octet_ai::CatalogConfig, String> {
+    let catalog =
+        ModelCatalog::builtin().map_err(|error| format!("octet's model catalog: {error}"))?;
+    let mut endpoints = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut models = Vec::new();
+    for spec in catalog.models() {
+        if seen.insert(spec.endpoint.0.clone())
+            && let Some(endpoint) = catalog.endpoint(&spec.endpoint)
+        {
+            endpoints.push(octet_ai::EndpointConfig {
+                id: endpoint.id.clone(),
+                base_url: endpoint.base_url.clone(),
+                auth: auth_config(&endpoint.auth),
+                default_headers: endpoint
+                    .default_headers
+                    .iter()
+                    .filter_map(|(name, value)| {
+                        Some((name.to_string(), value.to_str().ok()?.to_string()))
+                    })
+                    .collect(),
+                transport: endpoint.transport,
+                runtime: endpoint.runtime,
+                timeout_secs: endpoint.timeout.as_secs(),
+            });
+        }
+        models.push(octet_ai::ModelConfig {
+            id: spec.id.clone(),
+            endpoint: spec.endpoint.clone(),
+            api_name: spec.api_name.clone(),
+            display_name: spec.display_name.clone(),
+            protocol: spec.protocol,
+            capabilities: spec.capabilities.clone(),
+            limits: spec.limits,
+            pricing: spec.pricing.clone(),
+            cache: spec.cache.clone(),
+            preset: spec.preset.clone(),
+        });
+    }
+    Ok(octet_ai::CatalogConfig { endpoints, models })
+}
+
+/// The serializable form of an endpoint's auth strategy. The built-in catalog
+/// only uses the env-backed ones; a dynamically resolved credential has no
+/// configuration equivalent and is reported as unauthenticated.
+fn auth_config(auth: &Auth) -> octet_ai::AuthConfig {
+    match auth {
+        Auth::BearerEnv { var } => octet_ai::AuthConfig::BearerEnv { var: var.clone() },
+        Auth::HeaderEnv { name, var } => octet_ai::AuthConfig::HeaderEnv {
+            name: name.to_string(),
+            var: var.clone(),
+        },
+        Auth::HeaderBearerEnv { name, var } => octet_ai::AuthConfig::HeaderBearerEnv {
+            name: name.to_string(),
+            var: var.clone(),
+        },
+        _ => octet_ai::AuthConfig::None,
+    }
 }
 
 /// Every model octet knows about, sorted by id.
@@ -46,6 +117,10 @@ pub fn choices() -> Result<Vec<Choice>, String> {
 impl Choice {
     fn from_spec(catalog: &ModelCatalog, spec: &octet_ai::ModelSpec) -> Self {
         let provider = spec.endpoint.0.clone();
+        let provider_label = catalog
+            .endpoint_label(&EndpointId(provider.clone()))
+            .map(str::to_string)
+            .unwrap_or_else(|| provider.clone());
         let (available, needs) = credential(catalog, &provider);
         Self {
             id: spec.id.0.clone(),
@@ -54,6 +129,7 @@ impl Choice {
                 .clone()
                 .unwrap_or_else(|| spec.api_name.clone()),
             provider,
+            provider_label,
             context_window: spec.limits.context_window,
             available,
             needs,

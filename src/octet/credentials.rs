@@ -39,9 +39,15 @@ pub fn known() -> Vec<Entry> {
             // a statically configured or dynamically resolved endpoint is
             // octet's business.
             let (var, label) = match &endpoint.auth {
-                Auth::BearerEnv { var } | Auth::HeaderEnv { var, .. } => {
-                    (var.clone(), provider_label(&provider))
-                }
+                Auth::BearerEnv { var } | Auth::HeaderEnv { var, .. } => (
+                    var.clone(),
+                    // A declared provider's own name beats the id it is
+                    // registered under.
+                    catalog
+                        .endpoint_label(&EndpointId(provider.clone()))
+                        .map(str::to_string)
+                        .unwrap_or_else(|| provider_label(&provider)),
+                ),
                 _ => continue,
             };
             if seen.insert(provider.clone()) {
