@@ -107,6 +107,23 @@ struct Model {
     reasoning_values: Vec<String>,
     #[serde(default)]
     reasoning_default: Option<String>,
+    /// Rates in microdollars per million tokens, as octet's registry stores
+    /// them. A hand-written file in pi's format uses dollars, which
+    /// [`Pricing_`] converts.
+    #[serde(default)]
+    pricing: Option<Pricing_>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct Pricing_ {
+    #[serde(default)]
+    input: f64,
+    #[serde(default)]
+    output: f64,
+    #[serde(default, rename = "cacheRead", alias = "cache_read")]
+    cache_read: f64,
+    #[serde(default, rename = "cacheWrite", alias = "cache_write_5m")]
+    cache_write: f64,
 }
 
 /// What one custom provider contributes to the picker.
@@ -352,7 +369,7 @@ fn model_config(endpoint: &str, key: &str, provider: &Provider, model: &Model) -
             context_window: nonzero(model.context_window, 128_000),
             max_output_tokens: nonzero(model.max_output_tokens, 8192),
         },
-        pricing: None,
+        pricing: model.pricing.as_ref().map(pricing),
         cache: Default::default(),
         preset: Default::default(),
     }
@@ -386,6 +403,29 @@ fn reasoning_capability(model: &Model) -> Option<ReasoningCapability> {
             .iter()
             .all(|value| matches!(value.as_str(), "none" | "off" | "default" | "on"))
     });
+    // The declared values also fix the range octet validates them against:
+    // every effort selector must sit between `min_effort` and `max_effort`, so
+    // a model that offers `max` needs a ceiling of `max`, not a fixed `High`.
+    let (min_effort, max_effort) = match &options {
+        Some(options) => (
+            options
+                .values
+                .iter()
+                .filter_map(|value| effort(value))
+                .min()
+                .unwrap_or(octet_ai::ReasoningEffort::Minimal),
+            options
+                .values
+                .iter()
+                .filter_map(|value| effort(value))
+                .max()
+                .unwrap_or(octet_ai::ReasoningEffort::High),
+        ),
+        None => (
+            octet_ai::ReasoningEffort::Minimal,
+            octet_ai::ReasoningEffort::High,
+        ),
+    };
     Some(ReasoningCapability {
         options,
         control: if toggles_only {
@@ -397,9 +437,54 @@ fn reasoning_capability(model: &Model) -> Option<ReasoningCapability> {
         preserves_state: true,
         effort_budgets: None,
         openai_chat_mode: OpenAiChatReasoningMode::default(),
-        min_effort: octet_ai::ReasoningEffort::Minimal,
-        max_effort: octet_ai::ReasoningEffort::High,
+        min_effort,
+        max_effort,
     })
+}
+
+/// A selector's effort, for the range a capability declares. `none`, `off`,
+/// `on` and `default` are toggle values, not efforts.
+fn effort(value: &str) -> Option<octet_ai::ReasoningEffort> {
+    use octet_ai::ReasoningEffort;
+    Some(match value {
+        "minimal" | "min" => ReasoningEffort::Minimal,
+        "low" => ReasoningEffort::Low,
+        "medium" | "med" => ReasoningEffort::Medium,
+        "high" => ReasoningEffort::High,
+        "xhigh" | "x-high" | "extra_high" => ReasoningEffort::Xhigh,
+        "max" | "ultra" => ReasoningEffort::Max,
+        _ => return None,
+    })
+}
+
+/// A model's declared rates as octet wants them.
+///
+/// A registry entry conventionally writes dollars per million tokens (`1.19`)
+/// while the catalog takes microdollars per million; a value large enough to be
+/// microdollars already (a thousand or more) is taken as such, so both spellings
+/// land on the same number. A declared block is honoured even when it is all
+/// zero: that is how a local model says "free" rather than "unpriced".
+fn pricing(rates: &Pricing_) -> octet_ai::Pricing {
+    let micro = |usd_per_million: f64| -> u64 {
+        if usd_per_million <= 0. {
+            return 0;
+        }
+        if usd_per_million >= 1_000. {
+            usd_per_million.round() as u64
+        } else {
+            (usd_per_million * 1_000_000.).round() as u64
+        }
+    };
+    octet_ai::Pricing {
+        input: octet_ai::TokenRate(micro(rates.input)),
+        output: octet_ai::TokenRate(micro(rates.output)),
+        cache_read: octet_ai::TokenRate(micro(rates.cache_read)),
+        cache_write_5m: octet_ai::TokenRate(micro(rates.cache_write)),
+        cache_write_1h: None,
+        reasoning: None,
+        tiers: Vec::new(),
+        windows: Default::default(),
+    }
 }
 
 fn nonzero(value: u64, fallback: u64) -> u64 {
@@ -568,6 +653,53 @@ mod tests {
     }
 
     #[test]
+    fn a_list_that_reaches_max_is_a_valid_range() {
+        // octet validates every effort selector against min/max_effort, so a
+        // model that offers `max` needs a ceiling of `max`. A fixed `High` used
+        // to reject exactly this list.
+        let (path, _handle) = registry_file(
+            r#"{
+              "version": 1,
+              "providers": {
+                "magpie": {
+                  "label": "magpie",
+                  "base_url": "http://127.0.0.1:3425/v1/",
+                  "auth": { "kind": "bearer_env", "var": "MAGPIE_API_KEY" },
+                  "models": [{
+                    "api_name": "auto/glm-5.3",
+                    "display_name": "GLM-5.3",
+                    "context_window": 1000000,
+                    "max_output_tokens": 131072,
+                    "tools": true,
+                    "vision": true,
+                    "reasoning": true,
+                    "reasoning_values": ["low", "high", "max"],
+                    "pricing": { "input": 1.19516, "output": 4.18306, "cacheRead": 0.29879 }
+                  }]
+                }
+              }
+            }"#,
+        );
+        let catalog = catalog_at(&path).unwrap().expect("a merged catalog");
+        let spec = catalog
+            .models()
+            .find(|spec| spec.id.0 == "custom/magpie/auto/glm-5.3")
+            .expect("the declared model");
+        let reasoning = spec.capabilities.reasoning.as_ref().expect("reasoning");
+        assert_eq!(reasoning.control, ReasoningControl::Effort);
+        assert_eq!(reasoning.max_effort, octet_ai::ReasoningEffort::Max);
+        assert_eq!(reasoning.min_effort, octet_ai::ReasoningEffort::Low);
+        let options = reasoning.options.as_ref().expect("selectors");
+        assert_eq!(options.values, ["low", "high", "max"]);
+
+        // Dollars per million became microdollars per million.
+        let pricing = spec.pricing.as_ref().expect("pricing");
+        assert_eq!(pricing.input.0, 1_195_160);
+        assert_eq!(pricing.output.0, 4_183_060);
+        assert_eq!(pricing.cache_read.0, 298_790);
+    }
+
+    #[test]
     fn an_effort_list_stays_an_effort_list() {
         let (path, _handle) = registry_file(
             r#"{
@@ -634,3 +766,4 @@ mod tests {
         assert_eq!(custom[0].models[0].needs.as_deref(), Some(LITERAL_KEY_VAR));
     }
 }
+
