@@ -60,6 +60,7 @@ icons! {
     Folder => "folder",
     Fork => "fork",
     FolderOpen => "folder_open",
+    Gear => "gear",
     Info => "info",
     LoadCircle => "load_circle",
     Maximize => "maximize",

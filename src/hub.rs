@@ -1849,6 +1849,13 @@ impl HubView {
     /// session is open.
     fn render_tab_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let colors = cx.theme().colors.clone();
+        // Settings and search are pages of their own, not another session tab:
+        // the strip names the page instead of listing the sessions behind it.
+        // Leaving the session tabs there made the first one look like the page's
+        // title.
+        if let Some(page) = self.page_name() {
+            return Some(self.render_page_tab(page, &colors, cx));
+        }
         let tabs: Vec<AnyElement> = self
             .tab_chats()
             .into_iter()
@@ -3233,23 +3240,21 @@ impl HubView {
             .py(px(8.))
             .border_t_1()
             .border_color(colors.border_variant);
-        match &self.installation {
-            InstallationState::Checking => footer.child(
-                h_flex()
-                    .gap(px(6.))
-                    .child(Spinner::new().size(IconSize::XSmall))
-                    .child(LoadingLabel::new("Checking pi…").size(LabelSize::Small)),
-            ),
+        let status: AnyElement = match &self.installation {
+            InstallationState::Checking => h_flex()
+                .gap(px(6.))
+                .child(Spinner::new().size(IconSize::XSmall))
+                .child(LoadingLabel::new("Checking pi…").size(LabelSize::Small))
+                .into_any_element(),
             InstallationState::Ready(installation) => {
                 let untested = installation.is_untested();
                 let buttons = self.render_update_buttons(cx);
-                footer.child(
-                    h_flex()
-                        .gap(px(6.))
-                        .child(self.render_pi_version(installation, untested))
-                        .child(div().flex_1())
-                        .children(buttons),
-                )
+                h_flex()
+                    .gap(px(6.))
+                    .child(self.render_pi_version(installation, untested))
+                    .child(div().flex_1())
+                    .children(buttons)
+                    .into_any_element()
             }
             InstallationState::Failed(error) => {
                 let (color, label) = match error {
@@ -3274,14 +3279,99 @@ impl HubView {
                         ),
                     ),
                 };
-                footer.child(
-                    h_flex()
-                        .gap(px(6.))
-                        .child(Indicator::dot(color))
-                        .child(Label::new(label).size(LabelSize::Small).color(Color::Muted)),
-                )
+                h_flex()
+                    .gap(px(6.))
+                    .child(Indicator::dot(color))
+                    .child(Label::new(label).size(LabelSize::Small).color(Color::Muted))
+                    .into_any_element()
             }
+        };
+
+        // The status bar's right end holds the one way into Settings that is
+        // visible from the main window: macOS keeps Settings in the app menu
+        // and ⌘, only, which a new user does not find.
+        let settings = IconButton::new("footer-settings", IconName::Gear)
+            .size(ButtonSize::Compact)
+            .icon_size(IconSize::XSmall)
+            .tooltip(Tooltip::with_keys("Settings", "⌘,"))
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.open_settings(&OpenSettings, window, cx)
+            }));
+
+        footer.child(
+            h_flex()
+                .gap(px(8.))
+                .items_center()
+                .child(div().flex_1().min_w(px(0.)).child(status))
+                .child(settings),
+        )
+    }
+
+    /// The name of the full-page surface on screen, if one is open.
+    fn page_name(&self) -> Option<&'static str> {
+        if self.settings_page.is_some() {
+            Some("Settings")
+        } else if self.search_open {
+            Some("Search")
+        } else {
+            None
         }
+    }
+
+    /// The tab that stands for a full-page surface: the page's name, its icon,
+    /// and its close button. Same strip as the session tabs so the two line up.
+    fn render_page_tab(
+        &self,
+        name: &'static str,
+        colors: &crate::ui::ThemeColors,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let icon = match name {
+            "Settings" => IconName::Gear,
+            _ => IconName::Search,
+        };
+        h_flex()
+            .id("page-tab")
+            .flex_none()
+            // The whole strip, like `render_tab_bar`'s session version: a bare
+            // tab would grow to fill the column and squeeze the page out of it.
+            .w_full()
+            .h(px(TAB_BAR_HEIGHT))
+            .bg(colors.panel_background)
+            .border_b_1()
+            .border_color(colors.border_variant)
+            .child(
+                h_flex()
+                    .flex_none()
+                    .h_full()
+                    .px(px(10.))
+                    .gap(px(6.))
+                    .border_r_1()
+                    .border_color(colors.border_variant)
+                    .child(Icon::new(icon).size(IconSize::XSmall).color(Color::Muted))
+                    .child(Label::new(name).size(LabelSize::Small).color(Color::Default))
+                    .child(
+                        IconButton::new("page-tab-close", IconName::Close)
+                            .size(ButtonSize::Compact)
+                            .icon_size(IconSize::XSmall)
+                            .tooltip(Tooltip::with_keys(
+                                if name == "Settings" {
+                                    "Close settings"
+                                } else {
+                                    "Close search"
+                                },
+                                "Esc",
+                            ))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if this.settings_page.is_some() {
+                                    this.close_settings(cx);
+                                } else {
+                                    this.close_session_search(cx);
+                                }
+                            })),
+                    ),
+            )
+            .into_any_element()
     }
 
     /// Shown instead of the main area while pi cannot be used: what is wrong
