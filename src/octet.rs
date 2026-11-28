@@ -7,6 +7,7 @@
 
 pub mod bridge;
 pub mod cli;
+pub mod history;
 pub mod models;
 pub mod session;
 pub mod sessions;
@@ -79,6 +80,11 @@ pub enum OctetEvent {
     },
     /// One assistant turn ended (a steering message may have joined it).
     TurnFinished,
+    /// The session's head moved in the tree. `editor_text` is the selected
+    /// user message, which goes back into the composer.
+    TreeMoved {
+        editor_text: Option<String>,
+    },
     /// A tool wants this exact effect approved by the user.
     Approval(ApprovalRequest),
     /// The turn ended. `aborted` when the user stopped it.
@@ -276,7 +282,9 @@ pub fn debug_turn(prompt: String) {
             OctetEvent::ToolFinished { is_error, .. } if is_error => {
                 eprintln!("pi-gpui: tool failed")
             }
-            OctetEvent::ToolFinished { .. } | OctetEvent::TurnFinished => {}
+            OctetEvent::ToolFinished { .. }
+            | OctetEvent::TurnFinished
+            | OctetEvent::TreeMoved { .. } => {}
         }
     }
     println!("\npi-gpui: session {}", session_file.display());
