@@ -90,6 +90,12 @@ pub enum OctetEvent {
     Compacted,
     /// The session's token totals and the next request's size.
     Usage(history::Totals),
+    /// A fork was written: a new session file the UI opens, and the user
+    /// message the fork cut before (back to the composer).
+    Forked {
+        file: PathBuf,
+        editor_text: Option<String>,
+    },
     /// A tool wants this exact effect approved by the user.
     Approval(ApprovalRequest),
     /// The turn ended. `aborted` when the user stopped it.
@@ -208,11 +214,55 @@ pub fn new_session_file(workspace: &std::path::Path) -> PathBuf {
     if let Some(file) = std::env::var_os("OCTET_SESSION_FILE") {
         return PathBuf::from(file);
     }
+    fresh_session_file(workspace)
+}
+
+/// A path octet has not written yet, for a session the app is creating: a
+/// fork, or a new session. `OCTET_SESSION_FILE` is deliberately ignored —
+/// it names the one session a test run pins, which is never the new one.
+pub fn fresh_session_file(workspace: &std::path::Path) -> PathBuf {
     let millis = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|age| age.as_millis())
         .unwrap_or_default();
-    sessions::workspace_dir(workspace).join(format!("{millis}-gui.jsonl"))
+    let directory = sessions::workspace_dir(workspace);
+    let mut path = directory.join(format!("{millis}-gui.jsonl"));
+    // Two forks in the same millisecond would collide; octet refuses an
+    // existing file, so step past one.
+    let mut suffix = 0;
+    while path.exists() {
+        suffix += 1;
+        path = directory.join(format!("{millis}-gui-{suffix}.jsonl"));
+    }
+    path
+}
+
+#[cfg(test)]
+mod session_file_tests {
+    use super::*;
+
+    #[test]
+    fn a_fresh_path_ignores_the_pinned_session_and_avoids_existing_files() {
+        let workspace = std::env::temp_dir().join(format!(
+            "pi-gpui-fresh-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::create_dir_all(&workspace).unwrap();
+        let directory = sessions::workspace_dir(&workspace);
+        std::fs::create_dir_all(&directory).unwrap();
+        // The pinned file must not be handed out as a new session.
+        unsafe { std::env::set_var("OCTET_SESSION_FILE", directory.join("pinned.jsonl")) };
+        let first = fresh_session_file(&workspace);
+        assert!(!first.to_string_lossy().contains("pinned"));
+        // A path already taken gets a suffix instead of colliding.
+        std::fs::write(&first, b"").unwrap();
+        let second = fresh_session_file(&workspace);
+        assert_ne!(first, second);
+        assert!(!second.exists());
+        unsafe { std::env::remove_var("OCTET_SESSION_FILE") };
+        std::fs::remove_dir_all(&workspace).ok();
+    }
 }
 
 /// One turn printed to the terminal: `cargo run --features octet -- --octet-turn "hi"`.
@@ -291,7 +341,8 @@ pub fn debug_turn(prompt: String) {
             | OctetEvent::TurnFinished
             | OctetEvent::TreeMoved { .. }
             | OctetEvent::Compacted
-            | OctetEvent::Usage(_) => {}
+            | OctetEvent::Usage(_)
+            | OctetEvent::Forked { .. } => {}
         }
     }
     println!("\npi-gpui: session {}", session_file.display());

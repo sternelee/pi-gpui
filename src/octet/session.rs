@@ -23,6 +23,14 @@ enum Command {
     Navigate { id: String, summarize: bool },
     /// Replaces the older history with a summary octet writes.
     Compact { instructions: Option<String> },
+    /// Copies the branch up to an entry (`None`: the whole session) into a
+    /// new session file, which the UI then opens.
+    Fork {
+        checkpoint: Option<String>,
+        /// The user message the fork cuts before, returned to the composer.
+        editor: Option<String>,
+        to: std::path::PathBuf,
+    },
     /// Reports the usage totals and the next request's size.
     Usage,
 }
@@ -66,6 +74,23 @@ impl SessionHandle {
     /// context ring and `/session`.
     pub fn report_usage(&self) -> Result<(), String> {
         self.send(Command::Usage)
+    }
+
+    /// Copies the branch ending at `checkpoint` (the whole session when
+    /// `None`) into `to`. The file is octet's, so the UI opens it as a
+    /// session like any other. `editor` is the user message the fork cuts
+    /// before, which goes back into the composer.
+    pub fn fork_to(
+        &self,
+        checkpoint: Option<String>,
+        editor: Option<String>,
+        to: std::path::PathBuf,
+    ) -> Result<(), String> {
+        self.send(Command::Fork {
+            checkpoint,
+            editor,
+            to,
+        })
     }
 
     fn send(&self, command: Command) -> Result<(), String> {
@@ -120,6 +145,36 @@ pub fn start(config: SessionConfig) -> (SessionHandle, UnboundedReceiver<OctetEv
                         breakdown.as_ref(),
                     );
                     report(&mut events, OctetEvent::Usage(usage));
+                    continue;
+                }
+                Command::Fork {
+                    checkpoint,
+                    editor,
+                    to,
+                } => {
+                    // `fork_to` copies the chain ending at the checkpoint;
+                    // `None` there means an empty session, not "the head", so
+                    // a clone has to name the head explicitly.
+                    let checkpoint = match checkpoint {
+                        Some(id) => Some(octet_agent::EntryId(id)),
+                        None => agent.session().head(),
+                    };
+                    let result = agent
+                        .session()
+                        .fork_to(to.clone(), checkpoint.as_ref());
+                    match result {
+                        Ok(_) => report(
+                            &mut events,
+                            OctetEvent::Forked {
+                                file: to,
+                                editor_text: editor,
+                            },
+                        ),
+                        Err(error) => report(
+                            &mut events,
+                            OctetEvent::Failed(format!("could not fork: {error}")),
+                        ),
+                    }
                     continue;
                 }
                 Command::Compact { instructions } => {
@@ -206,7 +261,8 @@ pub fn start(config: SessionConfig) -> (SessionHandle, UnboundedReceiver<OctetEv
                         // Both change what the run is built on, and usage is
                         // read from a settled agent; the UI only offers them
                         // when idle, and says so if one slips through.
-                        Some(Command::Compact { .. } | Command::Navigate { .. }) => {
+                        Some(Command::Compact { .. } | Command::Navigate { .. })
+                        | Some(Command::Fork { .. }) => {
                             report(
                                 &mut events,
                                 OctetEvent::Failed(

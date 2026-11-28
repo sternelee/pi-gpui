@@ -69,6 +69,8 @@ impl Bridge {
             OctetEvent::Compacted => Vec::new(),
             // The ring and the panel are the UI's own, not transcript rows.
             OctetEvent::Usage(_) => Vec::new(),
+            // The UI opens the new file; nothing belongs in this transcript.
+            OctetEvent::Forked { .. } => Vec::new(),
             // The tool row and the approval card already say what happened; a
             // separate notice would repeat them.
             OctetEvent::Denied { .. } => Vec::new(),

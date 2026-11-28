@@ -39,6 +39,9 @@ pub(super) enum Gutter {
 #[derive(Clone, Debug)]
 pub(super) struct TreeLine {
     pub id: String,
+    /// The entry this one follows, for a backend whose fork cuts after an
+    /// entry rather than before the next one.
+    pub parent: Option<String>,
     pub kind: NodeKind,
     /// Full text, for the preview and for editing a user message again.
     pub text: String,
@@ -52,6 +55,8 @@ pub(super) struct TreeLine {
 
 struct Visible {
     id: String,
+    /// The entry this one follows, when the backend can fork at a parent.
+    parent: Option<String>,
     kind: NodeKind,
     text: String,
     label: Option<String>,
@@ -106,6 +111,7 @@ pub(super) fn flatten(data: &Value) -> (Vec<TreeLine>, Option<usize>) {
         };
         visible.push(Node {
             id: id.to_string(),
+            parent: parents.get(id).copied().flatten().map(str::to_string),
             kind,
             text,
             label: labels.get(id).map(|label| label.to_string()),
@@ -162,6 +168,7 @@ pub(super) fn from_session(
             };
             Some(Node {
                 id: entry.id.clone(),
+                parent: entry.parent.clone(),
                 kind,
                 text,
                 label: labels.get(&entry.id).cloned(),
@@ -179,6 +186,7 @@ pub(super) fn from_session(
 /// A row that survived the fold, before the branches are drawn.
 struct Node {
     id: String,
+    parent: Option<String>,
     kind: NodeKind,
     text: String,
     label: Option<String>,
@@ -208,6 +216,7 @@ fn layout(
         );
         nodes.push(Visible {
             id: node.id.clone(),
+            parent: node.parent.clone(),
             kind: node.kind,
             text: node.text.clone(),
             label: node.label.clone(),
@@ -350,6 +359,7 @@ fn emit_chain(
 fn line(node: &Visible, gutter: Vec<Gutter>) -> TreeLine {
     TreeLine {
         id: node.id.clone(),
+        parent: node.parent.clone(),
         kind: node.kind,
         text: node.text.clone(),
         gutter,

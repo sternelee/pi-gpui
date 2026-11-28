@@ -674,6 +674,35 @@ impl ChatView {
         self.session_name = Some(name);
     }
 
+    /// Copies this session into a new one. On octet the copy is written by
+    /// `Session::fork_to` and the new file is opened as a session; on pi the
+    /// clone command does it inside the process. A clone keeps the whole
+    /// active branch, so the octet side names the head as the checkpoint.
+    fn clone_session(&mut self) -> Result<(), String> {
+        #[cfg(feature = "octet")]
+        if let Connection::Octet(handle) = &self.connection {
+            let to = crate::octet::fresh_session_file(&self.workspace);
+            return handle.fork_to(None, None, to);
+        }
+        self.send(json!({ "type": "clone" })).map(|_| ())
+    }
+
+    /// A fork at a tree row: combined with [`Self::clone_session`], the only
+    /// two paths that create a session.
+    fn fork_at(
+        &mut self,
+        checkpoint: Option<String>,
+        edit: Option<String>,
+    ) -> Result<(), String> {
+        #[cfg(feature = "octet")]
+        if let Connection::Octet(handle) = &self.connection {
+            let to = crate::octet::fresh_session_file(&self.workspace);
+            return handle.fork_to(checkpoint, edit, to);
+        }
+        let _ = (checkpoint, edit);
+        Err("forking from the tree needs the pi backend's fork command".to_string())
+    }
+
     pub fn workspace(&self) -> &Path {
         &self.workspace
     }
@@ -1120,6 +1149,28 @@ impl ChatView {
                         {
                             return;
                         }
+                        continue;
+                    }
+                    // A fork is written: open it, like pi's fork switches to
+                    // the new session.
+                    crate::octet::OctetEvent::Forked { file, editor_text } => {
+                        let workspace = this
+                            .update(cx, |this, cx| {
+                                this.forking = None;
+                                if let Some(text) = editor_text {
+                                    this.composer
+                                        .update(cx, |composer, cx| composer.set_text(text, cx));
+                                }
+                                this.workspace().to_path_buf()
+                            })
+                            .unwrap_or_default();
+                        this.update(cx, |_, cx| {
+                            cx.emit(ChatEvent::OpenSession {
+                                workspace,
+                                file: file.clone(),
+                            });
+                        })
+                        .ok();
                         continue;
                     }
                     // The ring and the usage panel read octet's own totals.
@@ -2021,12 +2072,15 @@ impl ChatView {
             "clone" => {
                 if self.can_fork() {
                     self.forking = Some(Forking::Switching { edit: false });
-                    if let Err(error) = self.send(json!({ "type": "clone" })) {
+                    if let Err(error) = self.clone_session() {
                         self.forking = None;
                         self.push_notice(Tone::Error, error);
                     }
                 } else {
-                    self.push_notice(Tone::Info, "Wait until pi is idle, then clone.".to_string());
+                    self.push_notice(
+                        Tone::Info,
+                        format!("Wait until {} is idle, then clone.", self.backend_name()),
+                    );
                 }
             }
             "model" => self.toggle_model_picker(&ToggleModelPicker, window, cx),
@@ -2426,7 +2480,22 @@ impl ChatView {
             return;
         }
         self.forking = Some(Forking::Switching { edit: true });
-        if let Err(error) = self.send(json!({ "type": "fork", "entryId": line.id })) {
+        // pi cuts before its entry; octet's fork keeps entries up to the cut,
+        // so the copy ends just before this message's parent instead.
+        #[cfg(feature = "octet")]
+        let result = if matches!(self.connection, Connection::Octet(_)) {
+            // The copy ends before this message, so the message itself goes
+            // back into the composer, as pi's fork from a user message does.
+            self.fork_at(line.parent.clone(), Some(line.text.clone()))
+        } else {
+            self.send(json!({ "type": "fork", "entryId": line.id }))
+                .map(|_| ())
+        };
+        #[cfg(not(feature = "octet"))]
+        let result = self
+            .send(json!({ "type": "fork", "entryId": line.id }))
+            .map(|_| ());
+        if let Err(error) = result {
             self.forking = None;
             let previous_len = self.rows.len();
             self.push_notice(Tone::Error, error);
