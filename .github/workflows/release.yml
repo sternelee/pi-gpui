@@ -83,7 +83,7 @@ jobs:
       # would still have to ask about.
       - name: Package the dmg
         run: |
-          script/dmg.sh
+          PI_GPUI_REUSE_APP=1 script/dmg.sh
           # `dmg.sh` already spells the architecture the release way
           # ("aarch64"), so this is the same name it wrote.
           echo "DMG=target/release/Pi-GPUI-$VERSION-aarch64.dmg" >> "$GITHUB_ENV"

@@ -23,10 +23,11 @@ app="target/release/Pi GPUI.app"
 dmg="target/release/Pi-GPUI-$version-$arch.dmg"
 staging="target/release/dmg-staging"
 
-# An app that is already there is used as is: in CI it has been signed and
-# notarized, and rebuilding it here would throw that away. Otherwise this
-# builds and signs it the same way `bundle.sh` does.
-if [ ! -d "$app" ]; then
+# CI sets PI_GPUI_REUSE_APP=1: there the bundle has already been signed and
+# notarized, and rebuilding it would throw that away. Everywhere else a
+# bundle that is already there is stale - the binary inside is from whenever
+# it was last built, not from the code in the tree - so it is rebuilt.
+if [ "${PI_GPUI_REUSE_APP:-0}" != "1" ] || [ ! -d "$app" ]; then
     script/bundle.sh
 fi
 if [ ! -d "$app" ]; then
