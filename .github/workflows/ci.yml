@@ -6,9 +6,9 @@ name: CI
 on:
   push:
     branches: [main]
-    paths: ["src/**", "assets/**", "extensions/**", "Cargo.*", "rust-toolchain.toml", "script/bundle-linux.sh", "script/linux-deps.sh", "resources/linux/**", ".github/workflows/ci.yml"]
+    paths: ["src/**", "assets/**", "Cargo.*", "rust-toolchain.toml", "script/bundle-linux.sh", "script/linux-deps.sh", "resources/linux/**", ".github/workflows/ci.yml"]
   pull_request:
-    paths: ["src/**", "assets/**", "extensions/**", "Cargo.*", "rust-toolchain.toml", "script/bundle-linux.sh", "script/linux-deps.sh", "resources/linux/**", ".github/workflows/ci.yml"]
+    paths: ["src/**", "assets/**", "Cargo.*", "rust-toolchain.toml", "script/bundle-linux.sh", "script/linux-deps.sh", "resources/linux/**", ".github/workflows/ci.yml"]
   workflow_dispatch:
 
 permissions:

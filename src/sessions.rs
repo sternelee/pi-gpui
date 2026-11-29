@@ -24,8 +24,7 @@ pub struct SessionSummary {
 }
 
 /// The sidebar's list. On the octet backend it comes from octet's own store;
-/// pi's files are still listed when `PI_GPUI_BACKEND=pi` selects that backend,
-/// and the plugin API reads pi's list directly.
+/// The plugin API reads the same list.
 pub fn list_for_sidebar(workspace: &Path, limit: usize) -> Vec<SessionSummary> {
     if crate::octet::enabled() {
         return octet_summaries(workspace, limit);

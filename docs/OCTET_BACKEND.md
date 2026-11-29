@@ -164,12 +164,12 @@ compiled behind `--no-default-features` until stage 5 deletes it.
      (`src/octet/custom.rs`).
    - next, and only with a subprocess: **extension install** and
      **`octet update`** — the crate exposes no library entry point for either.
-5. **Remove pi**: delete `src/pi.rs`, `pi_updates.rs`, the pi process path in
-   `jsonl.rs`, the pi RPC branches in `chat.rs` (`get_state`, `get_messages`,
-   `set_model`, `abort`, `get_session_stats`, tree, compaction),
-   `extensions/pi-gpui-bridge.ts`, the `--no-default-features` build, and the
-   pi sections of README, `APP_PRINCIPLES.md`, `BENCHMARKS.md` and the Chinese
-   README. Only after the list above is done, so nothing is lost with it.
+5. **Remove pi** (done): `src/pi.rs`, `pi_updates.rs`, the pi process path
+   in `jsonl.rs`, the pi RPC branches in `chat.rs`, the tree bridge
+   extension, the feature gate, the setup page, the pi update chain and the
+   pi sections of the READMEs are deleted. octet is the only backend; the
+   feature is always on. The pi packages (`packages/pi-gpui`) are gone with
+   it.
 
 ## The product layer
 

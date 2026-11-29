@@ -1,9 +1,6 @@
-//! Updates, as in Zed: check GitHub Releases in the background, download and
-//! stage the new app, then offer "Restart to update" in the title bar.
-//!
-//! Each release carries `pi-compat.json` (from `pi-gpui --pi-compat`) with
-//! the pi versions it supports. The updater offers the newest release that
-//! supports the installed pi; pi itself is never updated by the app.
+//! Updates, as in Zed: check this repository's GitHub Releases in the
+//! background, download and stage the new app, then offer "Restart to update"
+//! in the title bar.
 //!
 //! Network and file work runs in background threads through tools that are
 //! always present (`curl`, plus `ditto` and `plutil` on macOS, `tar` on
@@ -90,8 +87,6 @@ pub enum UpdateStatus {
 pub struct AutoUpdater {
     status: UpdateStatus,
     current: Version,
-    /// The installed pi's version: releases that do not support it are skipped.
-    pi: Option<Version>,
     /// The running `.app`, `None` for development builds.
     bundle: Option<PathBuf>,
     /// The result of a check the user asked for, shown once by the hub.
@@ -116,7 +111,6 @@ impl AutoUpdater {
             let mut this = Self {
                 status: UpdateStatus::Idle,
                 current: pretend_version().unwrap_or_else(Version::app),
-                pi: None,
                 bundle,
                 manual_result: None,
                 manual: false,
@@ -216,8 +210,7 @@ impl AutoUpdater {
         cx.notify();
 
         let current = self.current;
-        let pi = self.pi;
-        let lookup = cx.background_spawn(async move { latest_release(current, pi) });
+        let lookup = cx.background_spawn(async move { latest_release(current) });
         self._check = cx.spawn(async move |this, cx| {
             let found = lookup.await;
             let release = match found {
@@ -341,40 +334,16 @@ impl AutoUpdater {
 struct Release {
     version: Version,
     url: String,
-    /// `pi-compat.json`, when the release has one.
-    compat_url: Option<String>,
 }
 
-/// How many newer releases are tried, newest first, to find one that
-/// supports the installed pi.
-const RELEASES_TRIED: usize = 5;
-
-/// The newest release that is newer than `current` and supports `pi`.
-fn latest_release(current: Version, pi: Option<Version>) -> Result<Option<Release>, String> {
+/// The newest release that is newer than `current`.
+fn latest_release(current: Version) -> Result<Option<Release>, String> {
     let url = format!("https://api.github.com/repos/{REPOSITORY}/releases?per_page=30");
     let releases: Value = serde_json::from_slice(&fetch(&url, current)?)
         .map_err(|error| format!("unexpected answer from GitHub: {error}"))?;
-    for release in newer_releases(&releases, current, &asset_suffix(std::env::consts::ARCH))
+    Ok(newer_releases(&releases, current, &asset_suffix(std::env::consts::ARCH))
         .into_iter()
-        .take(RELEASES_TRIED)
-    {
-        let (Some(pi), Some(compat_url)) = (pi, &release.compat_url) else {
-            return Ok(Some(release));
-        };
-        let compat: Value = match fetch(compat_url, current)
-            .and_then(|body| serde_json::from_slice(&body).map_err(|error| error.to_string()))
-        {
-            Ok(compat) => compat,
-            Err(error) => {
-                eprintln!("pi-gpui: skipping {} ({error})", release.version);
-                continue;
-            }
-        };
-        if release_supports(&compat, pi) {
-            return Ok(Some(release));
-        }
-    }
-    Ok(None)
+        .next())
 }
 
 fn fetch(url: &str, current: Version) -> Result<Vec<u8>, String> {
@@ -432,23 +401,11 @@ fn newer_releases(releases: &Value, current: Version, suffix: &str) -> Vec<Relea
             Some(Release {
                 version,
                 url: asset_url(&|name| name.ends_with(suffix))?,
-                compat_url: asset_url(&|name| name == "pi-compat.json"),
             })
         })
         .collect();
     found.sort_by_key(|release| std::cmp::Reverse(release.version));
     found
-}
-
-/// Whether a release's `pi-compat.json` covers `pi`: at least `min`, same major.
-fn release_supports(compat: &Value, pi: Version) -> bool {
-    let min = compat["pi"]["min"].as_str().and_then(Version::find_in);
-    let major = compat["pi"]["major"].as_u64();
-    match (min, major) {
-        (Some(min), Some(major)) => pi >= min && pi.major == major,
-        // An unreadable file does not block updates.
-        _ => true,
-    }
 }
 
 /// Downloads and unpacks the release, checks it, and copies it next to the
@@ -716,22 +673,7 @@ mod tests {
             .collect();
         // 0.3.0 is a prerelease.
         assert_eq!(versions, ["0.2.1", "0.2.0"]);
-        assert_eq!(
-            found[0].compat_url.as_deref(),
-            Some("https://example.com/v0.2.1.json")
-        );
         assert!(newer_releases(&releases(), version("0.1.0"), "-x86_64.zip").is_empty());
         assert!(newer_releases(&releases(), version("0.2.1"), "-aarch64.zip").is_empty());
-    }
-
-    #[test]
-    fn compat_file_decides_whether_a_release_fits_pi() {
-        let compat =
-            json!({ "app": "0.2.1", "pi": { "min": "1.5.0", "major": 1, "tested": "1.5" } });
-        assert!(release_supports(&compat, version("1.5.2")));
-        assert!(release_supports(&compat, version("1.7.0")));
-        assert!(!release_supports(&compat, version("1.4.9")));
-        assert!(!release_supports(&compat, version("2.0.0")));
-        assert!(release_supports(&json!({}), version("1.4.0")));
     }
 }
