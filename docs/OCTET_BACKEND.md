@@ -162,8 +162,9 @@ compiled behind `--no-default-features` until stage 5 deletes it.
      own capability and applied with `Agent::set_reasoning`.
      Also done: **custom providers** from `~/.octet/credentials/custom.json`
      (`src/octet/custom.rs`).
-   - next, and only with a subprocess: **extension install** and
-     **`octet update`** — the crate exposes no library entry point for either.
+     Also done: **extension install, update and remove**, in process.
+   - next: `octet update` (the binary's own update) has no library entry
+     point, and is not needed while octet is linked in.
 5. **Remove pi** (done): `src/pi.rs`, `pi_updates.rs`, the pi process path
    in `jsonl.rs`, the pi RPC branches in `chat.rs`, the tree bridge
    extension, the feature gate, the setup page, the pi update chain and the
@@ -183,7 +184,7 @@ by what each piece needs:
 | Where | What it owns |
 |---|---|
 | **in process** (`octet-agent`, `octet-ai`) | turns and streaming, tools, extension host, compaction, session tree/fork, delegation, effects and approvals, skills, context/usage/cost, reading and writing the session file |
-| **the `octet` CLI, as a subprocess** | sign-in and logout (`octet --login`, the setup wizard), extension install and updates (`octet extension …`), binary update (`octet update`), session export/import/share/repair (`octet sessions …`), `octet migrate pi`, `octet doctor` |
+| **the `octet` CLI, as a subprocess** | not used: sign-in is the app's own (`credentials.rs`), extension install is in process (`extensions.rs`); `octet update` and `octet sessions …` have no library entry point and no UI here |
 | **this app** | transcript, sidebar and docks, approvals UI, themes, keybindings, panels, slash-command surface, model and thinking pickers |
 | **`octet-host`** | not used: same product layer, but a process boundary and no executable extensions |
 
@@ -192,56 +193,69 @@ are interactive by nature, and their output is the thing the user needs to see.
 The GUI runs them with the user's own `octet` binary and shows stdout/stderr,
 rather than reimplementing a credential store or a package verifier.
 
-### Extension packages: why a subprocess, and which command
+### Extension packages: the installer, in process
 
-Researched against octet 0.10.7. The whole installer is private:
+Researched against octet 0.10.7. octet's installer is private:
 
 | Piece | Where | Visibility |
 |---|---|---|
 | `extension_package::run(ExtensionCommand)` | `crates/octet-coding-agent/src/extension_package.rs` | `mod`, so crate-private |
-| `extension_bundle::{install_official, install_local, install_missing_official, list_installed, remove_installed, is_official_bundle}` | same crate | `pub(super)` / `pub(crate)` |
-| `ExtensionCommand { Install { name, path, all }, List, Update { name, path }, Remove { name } }` | same crate | `pub` in a private module |
-| `run_cli() -> ExitCode` | `crates/octet-coding-agent/src/lib.rs` | `pub` |
+| `extension_bundle::{install_official, install_local, list_installed, remove_installed}` | same crate | `pub(super)` / `pub(crate)` |
+| `run_cli() -> ExitCode` | `crates/octet-coding-agent/src/lib.rs` | `pub`, but reads `std::env::args_os()` itself |
 
-`run_cli` is the only way in, and it cannot be called in process: it reads
-`std::env::args_os()` itself, so from this binary it would parse *our* argv
-(`pi-gpui <workspace>`) instead of the octet command. `cli` and `cli::extension_flags`
-(where `parse_static_invocation(&args)` lives, a parser that *would* accept an
-injected argument vector) are private too.
+`run_cli` cannot be called in process: it would parse *our* argv. Depending on
+`octet-coding-agent` as a library is possible (it is the same git repo, same
+tag) but pulls in the whole terminal product — 45 crates including `reqwest`,
+`rusqlite`, `tree-sitter`, `ring` and the TUI — for the sake of one installer.
 
-So the one supported route is the `octet` binary, and what it does is worth
-knowing before wrapping it:
+The installer itself, read closely, is small: fetch the archive and its
+`SHA256SUMS`, verify, unpack under octet's limits, load the manifest through
+`ExtensionManifest::load_bounded`, check it against
+`extension_api_policy::bundle_supports_api_version` and the bundle id rules,
+move the staged directory into place, write `install.json`. **Every one of those
+checks is a public `octet-agent` API** — only the glue around them is private.
+So `src/octet/extensions.rs` rebuilds that glue in this process, with the same
+checks, the same limits, the same lock file (`.package.lock`, so a terminal
+`octet` and this app never interleave) and the same `install.json`, and octet
+itself lists, updates and removes what the app installed.
+
+An earlier version ran the user's `octet` binary instead. That was wrong in
+hindsight: this app embeds octet, so a user has no reason to have the binary,
+and "octet was not found" on an Install click was a bug, not a setup step.
+
+What the catalog and the layout are:
 
 - **The official catalog** is compiled in from `extensions/release-catalog.txt`:
   `octet-codemode`, `octet-computer-use`, `octet-mcp`, `octet-pi-compat`,
   `octet-subagents`, `octet-web-search`.
 - **Install target** is `~/.octet/extensions/<id>/`, with an `install.json`
   record (schema 1: version, api_version, requires_octet, source,
-  archive_sha256). Removal keeps configuration and other data outside the
-  bundle.
-- **An official install downloads** `<RELEASE_REPOSITORY>/releases/download/v<octet
-  version>/<id>-<version>.tar.gz` plus `SHA256SUMS`, verifies, and extracts.
-  There is **no bundled fallback and no offline path except `--path ARCHIVE`**,
-  which takes a local release archive.
-- **If the binary is not on `PATH`** the official install cannot be done from
-  this app at all: the archive and the checksum both come from octet's GitHub
-  release, and re-implementing the verifier would duplicate a security boundary.
-
-So the GUI's extension panel runs the user's own `octet` and shows its output;
-a missing binary is reported as what to install, not as a bug
-(`src/octet/extensions.rs`, and the Extensions group on the settings page).
+  archive_sha256, installed_by_octet). Removal keeps configuration and other
+  data outside the bundle.
+- **An official install downloads**
+  `<RELEASE_REPOSITORY>/releases/download/v<octet version>/<id>-<version>.tar.gz`
+  plus `SHA256SUMS`. There is no bundled fallback and no offline path except a
+  local archive.
+- **`requires_octet` must equal `=<this build's octet version>` exactly**: octet
+  refuses a bundle built for any other release, and so does this installer.
+- **Updating** swaps the staged directory with the installed one through
+  `renamex_np(RENAME_SWAP)` on macOS, so the old bundle is only gone once the
+  new one is in place. Linux has no equivalent in libc's stable surface yet,
+  so an update there says to remove and install again rather than risk a gap.
 
 What the panel does:
 
-- **Lists** what is installed by reading `install.json` directly, so the page
-  needs no subprocess to draw — and a directory without a record is not listed,
-  matching octet's own `list`.
-- **Installs** a catalog bundle, every missing bundle (`--all`), or a local
-  release archive chosen with a file panel. A downloading action says so, since
-  the archive comes from octet's GitHub release.
+- **Lists** what is installed by reading `install.json` directly; a directory
+  without a record is not listed, matching octet's own `list`.
+- **Installs** a catalog bundle, every missing bundle, or a local release
+  archive chosen with a file panel. A downloading action says so.
 - **Updates** and **removes** an installed bundle.
-- Shows the exact command it ran, its combined stdout/stderr, and whether it
-  succeeded. One action at a time: two installs share octet's package lock.
+- Shows what it did and what went wrong. One action at a time: the installs
+  share octet's package lock.
+
+Tests (`install_tests`) build real bundles and run the installer end to end: a
+valid one lands where octet expects it and is listed back; a tampered
+`requires_octet` and an archive with two root directories are refused.
 
 Known rough edge: after an action the list is read again, and the page returns
 to the top. `ScrollHandle` has no public way to set an offset, so the offset

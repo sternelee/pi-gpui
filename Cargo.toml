@@ -18,6 +18,13 @@ octet = []
 gpui = { package = "gpui-fast", version = "0.1.19" }
 futures = "0.3"
 serde = { version = "1", features = ["derive"] }
+# The extension installer unpacks octet's release archives: the same crates
+# octet's own installer uses, so an archive it accepts unpacks identically.
+flate2 = "1"
+tar = "0.4"
+sha2 = "0.10"
+# The package lock octet's installer takes, so two installs never interleave.
+fs2 = "0.4"
 serde_json = "1"
 unicode-segmentation = "1"
 # Both already come with gpui; used to drag the window by our own title bar.

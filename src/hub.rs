@@ -1520,11 +1520,19 @@ impl HubView {
 
     /// Spinners in the sidebar. A running active chat already re-renders the
     /// hub (notifying a view also dirties its ancestors), so it does not count.
+    ///
+    /// The extensions panel's spinner lives in the main area, not the sidebar,
+    /// but it is driven by the same ticker: without it here, an install that
+    /// takes a minute shows a frozen spinner.
     fn sidebar_is_animating(&self, cx: &App) -> bool {
         matches!(self.installation, InstallationState::Checking)
             || self.reloading_sessions
             || self.opening_session.is_some()
             || self.plugins.read(cx).has_busy_status()
+            || self
+                .settings_page
+                .as_ref()
+                .is_some_and(|page| page.extensions.running.is_some())
             || self.workspaces.iter().any(|entry| {
                 entry.refreshing
                     || entry.chats.iter().any(|chat| {
@@ -3619,9 +3627,10 @@ impl HubView {
     /// octet's extension bundles: what is installed, what can be installed, and
     /// the output of the last action.
     ///
-    /// Everything here shells out to octet: its installer is private, and its
-    /// one public entry reads our own argv. See
-    /// `docs/OCTET_BACKEND.md#extension-packages`.
+    /// The installer runs in this process (src/octet/extensions.rs): octet's
+    /// own is private to its binary, but every check it makes is a public
+    /// `octet-agent` API, so the same rules and the same on-disk result are
+    /// rebuilt here. See `docs/OCTET_BACKEND.md#extension-packages`.
     fn render_extensions(
         &self,
         page: &SettingsPage,
@@ -3667,6 +3676,31 @@ impl HubView {
                 .child(refresh)
                 .into_any_element(),
         ];
+
+        // The action in flight goes first, right under the heading: it is the
+        // one row the reader has to see, and the catalog below it is long
+        // enough to push a trailing row off screen.
+        if let Some(action) = &extensions.running {
+            rows.push(
+                h_flex()
+                    .gap(px(8.))
+                    .py(px(8.))
+                    .px(px(8.))
+                    .mb(px(4.))
+                    .rounded(px(6.))
+                    .bg(colors.ghost_element_selected)
+                    .child(Spinner::new().size(IconSize::XSmall).color(Color::Accent))
+                    .child(Label::new(action.describe()).size(LabelSize::Small))
+                    .when(action.downloads(), |this| {
+                        this.child(
+                            Label::new("downloading from octet's GitHub release")
+                                .size(LabelSize::XSmall)
+                                .color(Color::Placeholder),
+                        )
+                    })
+                    .into_any_element(),
+            );
+        }
 
         if extensions.last.is_none() && extensions.installed.is_none() {
             rows.push(
@@ -3790,25 +3824,6 @@ impl HubView {
         ));
 
         // The action in flight, or the last one's output.
-        if let Some(action) = &extensions.running {
-            rows.push(
-                h_flex()
-                    .gap(px(8.))
-                    .py(px(12.))
-                    .border_t_1()
-                    .border_color(colors.border_variant)
-                    .child(Spinner::new().size(IconSize::XSmall).color(Color::Accent))
-                    .child(Label::new(action.describe()).size(LabelSize::Small))
-                    .when(action.downloads(), |this| {
-                        this.child(
-                            Label::new("downloading from octet's GitHub release")
-                                .size(LabelSize::XSmall)
-                                .color(Color::Placeholder),
-                        )
-                    })
-                    .into_any_element(),
-            );
-        }
         if let Some((action, output)) = &extensions.last {
             let ok = output.succeeded();
             let text = output.text();
@@ -3891,9 +3906,9 @@ impl HubView {
         .detach();
     }
 
-    /// Runs one extension action through the user's octet, then re-reads the
-    /// list: an install changes it, a failed one may have left a directory
-    /// behind, and octet's own record is the only truth about both.
+    /// Runs one extension action, then re-reads the list: an install changes
+    /// it, a failed one may have left a directory behind, and the install
+    /// record is the only truth about both.
     fn run_extension_action(
         &mut self,
         action: crate::octet::extensions::Action,

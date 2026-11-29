@@ -4207,6 +4207,8 @@ version = "0.2.11"
 dependencies = [
  "base64 0.23.1",
  "block",
+ "flate2",
+ "fs2",
  "futures",
  "gpui-fast",
  "gpui-fast-platform",
@@ -4221,7 +4223,9 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
+ "sha2",
  "syntect",
+ "tar",
  "tokio",
  "two-face",
  "unicode-segmentation",
