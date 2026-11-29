@@ -938,7 +938,7 @@ impl PluginRegistry {
             command
                 .args(&args)
                 .current_dir(&plugin.dir)
-                .env("PATH", pi::path_with_executable_dir(&program))
+                .env("PATH", crate::platform::path_with_executable_dir(&program))
                 .env("PI_GPUI_PLUGIN_DIR", &plugin.dir);
             JsonlProcess::spawn(&mut command).map_err(|error| error.to_string())
         });
@@ -1423,7 +1423,7 @@ fn resolve_program(directory: &Path, run: &[String]) -> Result<(PathBuf, Vec<Str
     } else if Path::new(program).is_absolute() {
         PathBuf::from(program)
     } else {
-        pi::find_executable(program).ok_or_else(|| format!("program \"{program}\" not found"))?
+        crate::platform::find_executable(program).ok_or_else(|| format!("program \"{program}\" not found"))?
     };
     if !path.is_file() {
         return Err(format!("no such file: {}", path.display()));
