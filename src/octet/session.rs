@@ -255,6 +255,16 @@ pub fn start(config: SessionConfig) -> (SessionHandle, UnboundedReceiver<OctetEv
                         None => break None,
                         Some(event) => {
                             if let AgentEvent::RunFinished { reason, .. } = &event {
+                                // `FinishReason::Failed` is octet's only
+                                // asynchronous error channel: the message has
+                                // to reach the UI, or a failed turn looks
+                                // like a run that merely stopped.
+                                if let FinishReason::Failed(error) = reason {
+                                    report(
+                                        &mut events,
+                                        OctetEvent::Failed(format!("{error}")),
+                                    );
+                                }
                                 break Some(reason_kind(reason));
                             }
                             for event in translate(event) {
@@ -264,7 +274,11 @@ pub fn start(config: SessionConfig) -> (SessionHandle, UnboundedReceiver<OctetEv
                     },
                     command = commands.next() => match command {
                         // Cancelling drops the run, which settles the session.
-                        Some(Command::Cancel) | None => {
+                        Some(Command::Cancel) => {
+                            aborted = true;
+                            break None;
+                        }
+                        None => {
                             aborted = true;
                             break None;
                         }
@@ -346,6 +360,19 @@ fn reason_kind(reason: &FinishReason) -> Reason {
     }
 }
 
+/// The reasoning selection this model starts on: `Off` when it accepts it,
+/// otherwise the model's own default (or first advertised choice).
+fn initial_reasoning(model: &octet_ai::Model) -> octet_ai::ReasoningConfig {
+    let off = octet_ai::ReasoningConfig::Off;
+    match &model.spec.capabilities.reasoning {
+        None => off,
+        Some(capability) if capability.supports(&off) => off,
+        Some(capability) => capability
+            .default_selection()
+            .unwrap_or(octet_ai::ReasoningConfig::Off),
+    }
+}
+
 fn build_agent(config: &SessionConfig) -> Result<Agent, String> {
     if let Some(parent) = config.session_file.parent() {
         std::fs::create_dir_all(parent)
@@ -380,7 +407,12 @@ fn build_agent(config: &SessionConfig) -> Result<Agent, String> {
         effect_broker: EffectBroker::new(EffectPolicy::Controlled),
         extensions,
         max_turns: None,
-        reasoning: octet_ai::ReasoningConfig::Off,
+        // `Off` is the historical default, but it is not every model's: a
+        // route that advertises only effort levels (`low`/`high`/`max`, as a
+        // gateway often does) rejects `Off` outright, and octet turns that
+        // into "Reasoning is unsupported" before the request is sent. Ask the
+        // model what it accepts instead of assuming.
+        reasoning: initial_reasoning(&config.model),
         reasoning_mode: octet_ai::ReasoningMode::Standard,
         cache_retention: octet_ai::CacheRetention::Short,
         session_id: None,
@@ -440,5 +472,93 @@ fn translate(event: AgentEvent) -> Vec<OctetEvent> {
             }]
         }
         _ => Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod reasoning_start_tests {
+    use super::*;
+    use octet_ai::types::{ReasoningCapability, ReasoningOptions};
+    use octet_ai::{ReasoningConfig, ReasoningControl, ReasoningEffort};
+
+    fn model_with(reasoning: Option<ReasoningCapability>) -> octet_ai::Model {
+        let spec = octet_ai::ModelSpec {
+            id: octet_ai::ModelId("t".into()),
+            endpoint: octet_ai::EndpointId("e".into()),
+            api_name: "t".into(),
+            display_name: None,
+            protocol: octet_ai::Protocol::OpenAiChat,
+            capabilities: octet_ai::Capabilities {
+                responses_features: Default::default(),
+                input_modalities: octet_ai::ModalitySet::none(),
+                output_modalities: octet_ai::ModalitySet::none(),
+                tools: true,
+                parallel_tool_calls: false,
+                reasoning,
+                responses_lite: false,
+                agent_delegation: None,
+                structured_output: false,
+                deferred_tool_loading: false,
+            },
+            limits: octet_ai::ModelLimits {
+                context_window: 1000,
+                max_output_tokens: 100,
+            },
+            pricing: None,
+            cache: Default::default(),
+            preset: Default::default(),
+            context_window_options: None,
+        };
+        octet_ai::Model {
+            spec: std::sync::Arc::new(spec),
+            endpoint: std::sync::Arc::new(octet_ai::Endpoint {
+                id: octet_ai::EndpointId("e".into()),
+                base_url: url::Url::parse("http://localhost/").unwrap(),
+                auth: octet_ai::Auth::bearer("k"),
+                default_headers: http::HeaderMap::new(),
+                transport: octet_ai::EndpointTransport::Http,
+                runtime: Default::default(),
+                timeout: std::time::Duration::from_secs(1),
+            }),
+        }
+    }
+
+    fn effort_only(values: &[&str]) -> Option<ReasoningCapability> {
+        Some(ReasoningCapability {
+            options: Some(ReasoningOptions {
+                values: values.iter().map(|v| v.to_string()).collect(),
+                default: None,
+            }),
+            control: ReasoningControl::Effort,
+            exposes_text: true,
+            preserves_state: true,
+            effort_budgets: None,
+            openai_chat_mode: Default::default(),
+            min_effort: ReasoningEffort::Low,
+            max_effort: ReasoningEffort::Max,
+        })
+    }
+
+    #[test]
+    fn a_model_without_reasoning_starts_off() {
+        let model = model_with(None);
+        assert_eq!(initial_reasoning(&model), ReasoningConfig::Off);
+    }
+
+    #[test]
+    fn a_model_that_accepts_off_starts_off() {
+        let model = model_with(effort_only(&["none", "low", "high"]));
+        assert_eq!(initial_reasoning(&model), ReasoningConfig::Off);
+    }
+
+    /// The bug behind "Reasoning is unsupported": a gateway that advertises
+    /// only effort levels has no `Off` choice, so starting there made octet
+    /// reject every request before it was sent.
+    #[test]
+    fn a_model_without_off_starts_on_its_own_default() {
+        let model = model_with(effort_only(&["low", "high", "max"]));
+        let start = initial_reasoning(&model);
+        assert_ne!(start, ReasoningConfig::Off);
+        assert_eq!(start, ReasoningConfig::Effort(ReasoningEffort::Low));
     }
 }
