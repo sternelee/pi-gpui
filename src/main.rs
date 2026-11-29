@@ -47,6 +47,12 @@ actions!(
 fn main() {
     #[cfg(target_os = "macos")]
     migrate_data_directory();
+    // An app opened from Finder or the Dock inherits launchd's environment,
+    // not the shell's: `export MAGPIE_API_KEY=…` in `.zshrc` is invisible to
+    // it, and a `bearer_env` provider then looks unconfigured. Read the login
+    // shell once, before anything else spawns a thread that touches the
+    // environment.
+    platform::import_from_login_shell(&octet::models::credential_variables());
     if matches!(std::env::args().nth(1).as_deref(), Some("--version" | "-V")) {
         println!("pi-gpui {}", env!("CARGO_PKG_VERSION"));
         return;

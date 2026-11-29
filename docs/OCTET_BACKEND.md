@@ -341,6 +341,13 @@ What carries over:
   and fillable through the sign-in page like a built-in provider's. A literal
   `api_key` in the file is not copied into the environment; it maps to
   `OCTET_CUSTOM_API_KEY`, which the sign-in page fills instead.
+- **The variables are read from the login shell once at startup**
+  (`platform::import_from_login_shell`). An app opened from Finder or the Dock
+  inherits launchd's environment, not the shell's, so `export
+  MAGPIE_API_KEY=…` in `.zshrc` would otherwise be invisible and every
+  `bearer_env` provider would look unconfigured. Only names that are missing
+  are read, only `[A-Za-z0-9_]` names are allowed (they are spliced into a
+  shell command), and nothing logs a value.
 - **The built-in catalog** is merged in, so a session can move between a custom
   model and a built-in one through the same catalog.
 

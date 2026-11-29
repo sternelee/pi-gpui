@@ -87,6 +87,39 @@ pub fn builtin_config() -> Result<octet_ai::CatalogConfig, String> {
 /// The serializable form of an endpoint's auth strategy. The built-in catalog
 /// only uses the env-backed ones; a dynamically resolved credential has no
 /// configuration equivalent and is reported as unauthenticated.
+/// Every environment variable the model catalog's credentials read: octet's
+/// built-in providers plus the custom registry. The app imports these from the
+/// login shell at startup, because an app opened from Finder never sees
+/// `.zshrc`.
+pub fn credential_variables() -> Vec<String> {
+    let mut names = std::collections::BTreeSet::new();
+    if let Ok(catalog) = catalog() {
+        let mut seen = std::collections::BTreeSet::new();
+        for spec in catalog.models() {
+            if !seen.insert(spec.endpoint.0.clone()) {
+                continue;
+            }
+            let Some(endpoint) = catalog.endpoint(&spec.endpoint) else {
+                continue;
+            };
+            if let Some(var) = credential_var(&endpoint.auth) {
+                names.insert(var);
+            }
+        }
+    }
+    names.extend(crate::octet::custom::credential_variables());
+    names.into_iter().collect()
+}
+
+fn credential_var(auth: &octet_ai::Auth) -> Option<String> {
+    match auth {
+        octet_ai::Auth::BearerEnv { var }
+        | octet_ai::Auth::HeaderEnv { var, .. }
+        | octet_ai::Auth::HeaderBearerEnv { var, .. } => Some(var.clone()),
+        _ => None,
+    }
+}
+
 fn auth_config(auth: &Auth) -> octet_ai::AuthConfig {
     match auth {
         Auth::BearerEnv { var } => octet_ai::AuthConfig::BearerEnv { var: var.clone() },

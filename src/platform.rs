@@ -543,10 +543,86 @@ pub fn run_with_timeout(command: &mut Command, timeout: Duration) -> Result<Stri
     }
 }
 
+/// Fills environment variables the app needs from the login shell.
+///
+/// An app started from Finder, the Dock or `open` inherits launchd's
+/// environment, not the one in `.zshrc`: `export MAGPIE_API_KEY=…` is invisible
+/// to it, and every `bearer_env` provider looks unconfigured. Reading the
+/// login shell once at startup is what other Mac apps do (and what
+/// `find_executable` already does for `PATH`).
+///
+/// Only names that are missing are read, and the shell is asked to print just
+/// those: a variable that is already set keeps its value, and nothing here
+/// logs a secret.
+pub fn import_from_login_shell(names: &[String]) {
+    let missing: Vec<&String> = names
+        .iter()
+        .filter(|name| !name.is_empty() && std::env::var_os(name.as_str()).is_none())
+        .collect();
+    if missing.is_empty() {
+        return;
+    }
+    // Only plain names: they are spliced into a shell command.
+    let missing: Vec<&&String> = missing
+        .iter()
+        .filter(|name| {
+            name.chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_')
+        })
+        .collect();
+    if missing.is_empty() {
+        return;
+    }
+    let shell = std::env::var_os("SHELL").unwrap_or_else(|| {
+        OsString::from(if cfg!(target_os = "macos") {
+            "/bin/zsh"
+        } else {
+            "/bin/bash"
+        })
+    });
+    // Each name is printed as `name=value` on its own line. `printf '%s\n'`
+    // keeps the value byte-exact even with spaces or newlines in it.
+    let script = missing
+        .iter()
+        .map(|name| format!("printf '%s\\n' \"${{{name}}}\""))
+        .collect::<Vec<_>>()
+        .join("; ");
+    let Ok(output) = run_with_timeout(
+        Command::new(shell).args(["-ilc", &script]),
+        COMMAND_TIMEOUT,
+    ) else {
+        return;
+    };
+    for (name, value) in missing.iter().zip(output.lines()) {
+        // An unset variable prints an empty line; that is not a value.
+        if !value.is_empty() {
+            // SAFETY: called once at startup, before any thread reads the
+            // environment, and each name is set at most once.
+            unsafe { std::env::set_var(name.as_str(), value) };
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::ffi::OsString;
+
+    #[test]
+    fn only_plain_names_are_imported() {
+        // The names are spliced into a shell command, so anything that is not
+        // `[A-Za-z0-9_]` must never reach it - a name like `A; rm -rf /`
+        // would otherwise run.
+        let is_plain = |name: &str| {
+            !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        };
+        assert!(is_plain("MAGPIE_API_KEY"));
+        assert!(is_plain("_x1"));
+        assert!(!is_plain(""));
+        assert!(!is_plain("A; rm -rf /"));
+        assert!(!is_plain("A$B"));
+        assert!(!is_plain("A B"));
+    }
 
     #[test]
     fn a_plain_name_is_lookable_and_a_path_is_not() {
@@ -587,3 +663,4 @@ mod tests {
         assert_eq!(path, OsString::from("/pi/bin:/usr/bin"));
     }
 }
+

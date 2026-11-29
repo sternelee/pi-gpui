@@ -208,6 +208,27 @@ fn single(key: &str, provider: &Provider) -> Custom {
     }
 }
 
+/// Every environment variable a `bearer_env` credential in the custom
+/// registry names. The app imports them from the login shell at startup: an
+/// app opened from Finder does not inherit `.zshrc`, so without this a key the
+/// user exported there looks unset.
+pub fn credential_variables() -> Vec<String> {
+    let Some(path) = path() else {
+        return Vec::new();
+    };
+    let Ok(custom) = read_at(&path) else {
+        return Vec::new();
+    };
+    custom
+        .iter()
+        .flat_map(|entry| entry.models.iter())
+        .filter_map(|model| model.needs.clone())
+        .filter(|var| !var.is_empty())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
 /// The variable that holds this provider's key, when its config names one.
 fn key_variable(provider: &Provider) -> Option<String> {
     match &provider.auth {
