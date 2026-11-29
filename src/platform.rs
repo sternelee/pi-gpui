@@ -318,7 +318,7 @@ pub async fn pick_file(prompt: &str) -> Result<Option<Vec<std::path::PathBuf>>, 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Choice {
     Folders,
-    #[cfg(feature = "octet")]
+    #[cfg(target_os = "macos")]
     OneFile,
 }
 

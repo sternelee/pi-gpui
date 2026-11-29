@@ -7,7 +7,6 @@
 //! `octet::enabled` applies.
 
 pub fn name() -> &'static str {
-    #[cfg(feature = "octet")]
     if crate::octet::enabled() {
         return "octet";
     }

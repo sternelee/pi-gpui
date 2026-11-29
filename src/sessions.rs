@@ -27,7 +27,6 @@ pub struct SessionSummary {
 /// pi's files are still listed when `PI_GPUI_BACKEND=pi` selects that backend,
 /// and the plugin API reads pi's list directly.
 pub fn list_for_sidebar(workspace: &Path, limit: usize) -> Vec<SessionSummary> {
-    #[cfg(feature = "octet")]
     if crate::octet::enabled() {
         return octet_summaries(workspace, limit);
     }
@@ -37,7 +36,6 @@ pub fn list_for_sidebar(workspace: &Path, limit: usize) -> Vec<SessionSummary> {
 /// octet's sessions as sidebar rows. The store records no file mtime the
 /// sidebar can sort by, so the last entry's timestamp stands in for it; a
 /// session octet wrote but never appended to keeps the file's mtime.
-#[cfg(feature = "octet")]
 fn octet_summaries(workspace: &Path, limit: usize) -> Vec<SessionSummary> {
     crate::octet::sessions::list(workspace)
         .into_iter()

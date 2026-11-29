@@ -11,7 +11,6 @@ mod hub;
 mod jsonl;
 mod keys;
 mod markdown;
-#[cfg(feature = "octet")]
 mod octet;
 mod open_url;
 mod pi;
@@ -52,7 +51,7 @@ fn main() {
     migrate_data_directory();
     // A build without the backend ignores PI_GPUI_BACKEND=octet; say so rather
     // than silently starting pi.
-    if !cfg!(feature = "octet")
+    if false
         && matches!(
             std::env::var("PI_GPUI_BACKEND").as_deref(),
             Ok("octet") | Ok("OCTET")
@@ -75,15 +74,12 @@ fn main() {
             .nth(2)
             .map(PathBuf::from)
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
-        #[cfg(feature = "octet")]
         octet::debug_sessions(workspace);
-        #[cfg(not(feature = "octet"))]
-        {
+            {
             let _ = workspace;
             eprintln!("pi-gpui: built without the octet backend (--features octet)");
             std::process::exit(2);
         }
-        #[cfg(feature = "octet")]
         return;
     }
     // One octet turn without the window: the backend's own check while it is
@@ -93,15 +89,12 @@ fn main() {
             eprintln!("pi-gpui: --octet-turn needs a prompt");
             std::process::exit(2);
         });
-        #[cfg(feature = "octet")]
         octet::debug_turn(prompt);
-        #[cfg(not(feature = "octet"))]
-        {
+            {
             let _ = prompt;
             eprintln!("pi-gpui: built without the octet backend (--features octet)");
             std::process::exit(2);
         }
-        #[cfg(feature = "octet")]
         return;
     }
     // Usage: pi-gpui [workspace | pi-gpui://link]. A workspace is added to
@@ -154,7 +147,6 @@ fn main() {
     app.run(move |cx: &mut App| {
         // Before any agent exists: a key saved by the app's own sign-in has to
         // be in the environment when octet's catalog reads it.
-        #[cfg(feature = "octet")]
         octet::credentials::apply();
         settings::init(cx);
         text_input::bind_keys(cx);

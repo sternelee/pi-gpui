@@ -30,7 +30,6 @@ use serde_json::{Value, json};
 use crate::attachments::{self, Picture};
 use crate::jsonl::{JsonlMessage, JsonlProcess};
 use crate::markdown::{self, Node};
-use crate::pi::{self, Installation};
 use crate::plugins::{self, CommandContext, PluginEvent, PluginRegistry};
 use crate::selectable::{SelectableText, TextSelection};
 use crate::session_links::{self, KnownProjects, LinkSpec, LinkState, SessionLinkRule};
@@ -195,7 +194,6 @@ struct ModelPicker {
     scroll_to_highlight: bool,
     /// The key field, when a provider is being signed in to instead of a model
     /// being picked. `None` is the normal, filtered list.
-    #[cfg(feature = "octet")]
     sign_in: Option<SignIn>,
     _filter_subscription: Subscription,
 }
@@ -203,7 +201,6 @@ struct ModelPicker {
 /// A sign-in in progress in the model picker: the provider's row, and the key
 /// being typed. The field starts with the provider id as its prompt; the key is
 /// never read back out of the file, only written.
-#[cfg(feature = "octet")]
 struct SignIn {
     entry: crate::octet::credentials::Entry,
     key: Entity<TextInput>,
@@ -213,18 +210,11 @@ struct SignIn {
 enum Connection {
     Ready(JsonlProcess),
     /// octet's agent in this process (docs/OCTET_BACKEND.md).
-    #[cfg_attr(not(feature = "octet"), allow(dead_code))]
     Octet(OctetHandle),
     Failed(String),
     Exited(String),
 }
-
-#[cfg(feature = "octet")]
 type OctetHandle = crate::octet::session::SessionHandle;
-/// Without the feature the variant exists so the matches stay readable, but
-/// nothing can construct it.
-#[cfg(not(feature = "octet"))]
-type OctetHandle = std::convert::Infallible;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ChatStatus {
@@ -296,19 +286,11 @@ enum Tone {
     Error,
 }
 
-/// Whether this session runs on octet instead of pi.
+/// Whether this session runs on octet instead of pi. It always does: the pi
+/// backend is gone.
 fn octet_backend() -> bool {
-    #[cfg(feature = "octet")]
-    {
-        crate::octet::enabled()
-    }
-    #[cfg(not(feature = "octet"))]
-    {
-        false
-    }
+    true
 }
-
-#[cfg(feature = "octet")]
 const OCTET_SYSTEM: &str =
     "You are octet, a coding agent working in the user's project. Answer concisely.";
 
@@ -368,7 +350,6 @@ enum Row {
     /// A question from an extension (see `dialog`).
     Dialog(dialog::DialogRow),
     /// octet wants this exact effect approved; `None` until it is answered.
-    #[cfg(feature = "octet")]
     Approval {
         request: crate::octet::ApprovalRequest,
         answered: Option<bool>,
@@ -399,7 +380,6 @@ pub struct ChatView {
     workspace: PathBuf,
     session_file: Option<PathBuf>,
     session_name: Option<String>,
-    installation: Installation,
     connection: Connection,
     loading_history: bool,
     /// A prompt was sent and pi has not started (or rejected) it yet.
@@ -415,7 +395,6 @@ pub struct ChatView {
     reveal_within: Option<(usize, f32)>,
     model: Option<ModelInfo>,
     /// The model id this octet session runs (and restarts with).
-    #[cfg_attr(not(feature = "octet"), allow(dead_code))]
     octet_model: Option<SharedString>,
     thinking_level: Option<String>,
     thinking_levels: Vec<SharedString>,
@@ -496,11 +475,11 @@ pub struct ChatView {
 impl EventEmitter<ChatEvent> for ChatView {}
 
 impl ChatView {
-    /// Starts pi right away: a new session, or `session_file` resumed with its history.
+    /// Starts the agent right away: a new session, or `session_file` resumed
+    /// with its history.
     pub fn new(
         workspace: PathBuf,
         session_file: Option<PathBuf>,
-        installation: Installation,
         plugins: Entity<PluginRegistry>,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -560,7 +539,6 @@ impl ChatView {
             workspace,
             session_file,
             session_name: None,
-            installation,
             connection: Connection::Failed(String::new()),
             loading_history: false,
             forking: None,
@@ -662,7 +640,6 @@ impl ChatView {
 
     /// Renames the session through pi (`set_session_name`).
     pub fn rename(&mut self, name: &str) {
-        #[cfg(feature = "octet")]
         if matches!(self.connection, Connection::Octet(_)) {
             // octet has no session name in its store; the sidebar keeps it.
             self.set_session_name(name.to_string());
@@ -673,7 +650,6 @@ impl ChatView {
 
     /// Shows `name` as this session's title, without asking the backend: the
     /// sidebar already stored the name it gave this session.
-    #[cfg(feature = "octet")]
     pub fn set_session_name(&mut self, name: String) {
         self.session_name = Some(name);
     }
@@ -683,7 +659,6 @@ impl ChatView {
     /// clone command does it inside the process. A clone keeps the whole
     /// active branch, so the octet side names the head as the checkpoint.
     fn clone_session(&mut self) -> Result<(), String> {
-        #[cfg(feature = "octet")]
         if let Connection::Octet(handle) = &self.connection {
             let to = crate::octet::fresh_session_file(&self.workspace);
             return handle.fork_to(None, None, to);
@@ -693,13 +668,11 @@ impl ChatView {
 
     /// A fork at a tree row: combined with [`Self::clone_session`], the only
     /// two paths that create a session.
-    #[cfg(feature = "octet")]
     fn fork_at(
         &mut self,
         checkpoint: Option<String>,
         edit: Option<String>,
     ) -> Result<(), String> {
-        #[cfg(feature = "octet")]
         if let Connection::Octet(handle) = &self.connection {
             let to = crate::octet::fresh_session_file(&self.workspace);
             return handle.fork_to(checkpoint, edit, to);
@@ -915,7 +888,6 @@ impl ChatView {
     fn connected(&self) -> bool {
         match &self.connection {
             Connection::Ready(_) => true,
-            #[cfg(feature = "octet")]
             Connection::Octet(_) => true,
             _ => false,
         }
@@ -940,14 +912,12 @@ impl ChatView {
             .unwrap_or_else(|| "New session".to_string())
     }
 
-    /// Starts a fresh pi for the same session, so it picks up updated pi,
+    /// Restarts the agent on the same session, so it picks up updated
     /// extensions, skills and settings. The transcript is read again from
     /// the session file; the composer keeps its text.
-    pub fn restart(&mut self, installation: Installation, cx: &mut Context<Self>) {
-        // Stop reading the old pi first: its exit must not show as a failure.
+    pub fn restart(&mut self, cx: &mut Context<Self>) {
         self._events_task = Task::ready(());
         self.connection = Connection::Failed(String::new());
-        self.installation = installation;
         self.fail_plugin_calls(cx);
         // Restores the composer if a question was using it; the rows go anyway.
         self.close_dialog(dialog::DialogState::Closed, &mut Vec::new(), cx);
@@ -978,60 +948,10 @@ impl ChatView {
         // Replacing the task drops the previous pump before a new process starts.
         self._events_task = Task::ready(());
         self.running = false;
-        #[cfg(feature = "octet")]
-        if crate::octet::enabled() {
-            self.start_octet(cx);
-            return;
-        }
-        let extensions = self.plugins.read(cx).pi_extensions().to_vec();
-        let spawned = pi::spawn_pi(
-            &self.installation,
-            &self.workspace,
-            self.session_file.as_deref(),
-            &extensions,
-        );
-        match spawned {
-            Ok((process, receiver)) => {
-                eprintln!(
-                    "pi-gpui: started pi in {} ({})",
-                    self.workspace.display(),
-                    self.session_file.as_deref().map_or_else(
-                        || "new session".to_string(),
-                        |file| file.display().to_string()
-                    )
-                );
-                self.connection = Connection::Ready(process);
-                self._events_task =
-                    cx.spawn(async move |this, cx| pump_events(this, receiver, cx).await);
-                let mut commands = vec![
-                    json!({ "type": "get_state" }),
-                    json!({ "type": "get_commands" }),
-                ];
-                if self.rows.is_empty() && self.session_file.is_some() {
-                    self.loading_history = true;
-                    commands.push(json!({ "type": "get_messages" }));
-                }
-                for command in commands {
-                    if let Err(error) = self.send(command) {
-                        self.push_notice(Tone::Error, error);
-                    }
-                }
-            }
-            Err(error) => {
-                let message = format!(
-                    "Could not start {}: {error}",
-                    self.installation.executable.display()
-                );
-                eprintln!("pi-gpui: {message}");
-                self.connection = Connection::Failed(message);
-            }
-        }
-        cx.emit(ChatEvent::Changed);
-        cx.notify();
+        self.start_octet(cx);
     }
 
     /// Starts octet's agent for this session, in this process.
-    #[cfg(feature = "octet")]
     fn start_octet(&mut self, cx: &mut Context<Self>) {
         // octet's own catalog and settings: the default model is `model` in
         // ~/.octet/config.toml. `OCTET_MODEL` still wins, for scripted tests.
@@ -1253,7 +1173,6 @@ impl ChatView {
     /// Reads the session file the agent runs on and shows its active branch.
     /// Also the reload after the tree's head moved, so it is the only place
     /// that decides how a stored octet conversation becomes rows.
-    #[cfg(feature = "octet")]
     fn reload_octet_transcript(&mut self, cx: &mut Context<Self>) {
         let Some(file) = self.session_file.clone() else {
             return;
@@ -1305,7 +1224,6 @@ impl ChatView {
     }
 
     /// Sends a prompt to the octet session.
-    #[cfg(feature = "octet")]
     fn prompt_octet(
         &mut self,
         handle: crate::octet::session::SessionHandle,
@@ -1412,7 +1330,6 @@ impl ChatView {
         }
 
         let steering = self.running;
-        #[cfg(feature = "octet")]
         if let Connection::Octet(handle) = &self.connection {
             self.prompt_octet(handle.clone(), message, cx);
             return;
@@ -1461,7 +1378,6 @@ impl ChatView {
         if !self.running && !self.compacting {
             return;
         }
-        #[cfg(feature = "octet")]
         if let Connection::Octet(handle) = &self.connection {
             if let Err(error) = handle.cancel() {
                 self.push_notice(Tone::Error, error);
@@ -1558,7 +1474,6 @@ impl ChatView {
             "agent_settled" => {
                 // A run that ends leaves no tool waiting on the user; the
                 // unanswered cards become refusals instead of lying around.
-                #[cfg(feature = "octet")]
                 for (index, row) in self.rows.iter_mut().enumerate() {
                     if let Row::Approval { request, answered } = row
                         && answered.is_none()
@@ -1955,7 +1870,6 @@ impl ChatView {
 
     /// Refreshes the numbers behind the context ring (silently).
     fn request_stats(&mut self) {
-        #[cfg(feature = "octet")]
         if let Connection::Octet(handle) = &self.connection {
             let _ = handle.report_usage();
             return;
@@ -1966,7 +1880,6 @@ impl ChatView {
     }
 
     /// Puts octet's own totals behind the context ring and the usage panel.
-    #[cfg(feature = "octet")]
     fn show_usage(&mut self, totals: crate::octet::history::Totals, cx: &mut Context<Self>) {
         self.usage_stats = Some(usage::Stats {
             context_tokens: totals.context_tokens,
@@ -2170,7 +2083,6 @@ impl ChatView {
             );
             return;
         }
-        #[cfg(feature = "octet")]
         if let Connection::Octet(handle) = &self.connection {
             // octet writes the compaction record itself; the transcript is
             // read again from it, so the row shows the real summary.
@@ -2305,7 +2217,6 @@ impl ChatView {
             scroll_to_selected: false,
             focus,
         });
-        #[cfg(feature = "octet")]
         if matches!(self.connection, Connection::Octet(_)) {
             self.load_octet_tree(cx);
             cx.notify();
@@ -2317,7 +2228,6 @@ impl ChatView {
 
     /// Fills the open tree from the stored octet session. The graph comes from
     /// octet's own store, so it is the same one the agent will navigate.
-    #[cfg(feature = "octet")]
     fn load_octet_tree(&mut self, cx: &mut Context<Self>) {
         let Some(file) = self.session_file.clone() else {
             if let Some(view) = &mut self.tree {
@@ -2464,7 +2374,6 @@ impl ChatView {
             return;
         }
         let previous_len = self.rows.len();
-        #[cfg(feature = "octet")]
         if let Connection::Octet(handle) = &self.connection {
             // octet owns both the graph and the move: the head changes in the
             // store, and `TreeMoved` reloads the transcript from it.
@@ -2488,13 +2397,8 @@ impl ChatView {
                 Tone::Info,
                 "Wait until pi is idle, then move in the tree.".to_string(),
             );
-        } else if pi::bridge_extension().is_none() {
-            self.push_notice(
-                Tone::Error,
-                "Moving in the tree needs the app's pi extension, which could not be written to the app data folder.".to_string(),
-            );
         } else {
-            let mut message = format!("/{} {}", pi::NAVIGATE_COMMAND, line.id);
+            let mut message = format!("/navigate {}", line.id);
             if summarize {
                 message.push_str(" summarize");
             }
@@ -2521,7 +2425,6 @@ impl ChatView {
         self.forking = Some(Forking::Switching { edit: true });
         // pi cuts before its entry; octet's fork keeps entries up to the cut,
         // so the copy ends just before this message's parent instead.
-        #[cfg(feature = "octet")]
         let result = if matches!(self.connection, Connection::Octet(_)) {
             // The copy ends before this message, so the message itself goes
             // back into the composer, as pi's fork from a user message does.
@@ -2530,8 +2433,7 @@ impl ChatView {
             self.send(json!({ "type": "fork", "entryId": line.id }))
                 .map(|_| ())
         };
-        #[cfg(not(feature = "octet"))]
-        let result = self
+            let result = self
             .send(json!({ "type": "fork", "entryId": line.id }))
             .map(|_| ());
         if let Err(error) = result {
@@ -2729,15 +2631,12 @@ impl ChatView {
             highlighted: self.current_model_index(cx).unwrap_or(0),
             scroll: ScrollHandle::new(),
             scroll_to_highlight: true,
-            #[cfg(feature = "octet")]
             sign_in: None,
             _filter_subscription: filter_subscription,
         });
         // octet's levels came with the model; only pi asks its process.
-        #[cfg(feature = "octet")]
         let on_octet = matches!(self.connection, Connection::Octet(_));
-        #[cfg(not(feature = "octet"))]
-        let on_octet = false;
+            let on_octet = false;
         if !on_octet {
             let mut commands = vec![json!({ "type": "get_available_thinking_levels" })];
             if self.available_models.is_none() {
@@ -2803,7 +2702,6 @@ impl ChatView {
             return;
         };
         // The key field is open: Enter submits the key, not a model.
-        #[cfg(feature = "octet")]
         if picker.sign_in.is_some() {
             self.commit_sign_in(cx);
             return;
@@ -2819,7 +2717,6 @@ impl ChatView {
         if self.model.as_ref() == Some(&model) {
             return;
         }
-        #[cfg(feature = "octet")]
         if matches!(self.connection, Connection::Octet(_)) {
             // octet's agent is built with its model, so switching restarts it on
             // the same session file: the transcript and history stay.
@@ -2841,7 +2738,6 @@ impl ChatView {
     /// Opens the key field for a provider instead of the model list. octet's
     /// agents read the key from the environment, so signing in here is the
     /// whole flow: no second process, no terminal.
-    #[cfg(feature = "octet")]
     fn start_sign_in(
         &mut self,
         entry: crate::octet::credentials::Entry,
@@ -2869,8 +2765,6 @@ impl ChatView {
         });
         cx.notify();
     }
-
-    #[cfg(feature = "octet")]
     fn back_to_models(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(picker) = &mut self.model_picker else {
             return;
@@ -2882,7 +2776,6 @@ impl ChatView {
 
     /// Stores the typed key, then reopens the model list over octet's catalog so
     /// the provider shows as signed in.
-    #[cfg(feature = "octet")]
     fn commit_sign_in(&mut self, cx: &mut Context<Self>) {
         let Some(picker) = &mut self.model_picker else {
             return;
@@ -2902,8 +2795,6 @@ impl ChatView {
         }
         cx.notify();
     }
-
-    #[cfg(feature = "octet")]
     fn sign_out(&mut self, entry: crate::octet::credentials::Entry, cx: &mut Context<Self>) {
         match crate::octet::credentials::sign_out(&entry) {
             Ok(()) => {
@@ -2917,7 +2808,6 @@ impl ChatView {
 
     /// Re-reads octet's catalog: `available` on every choice comes from the
     /// environment, which a sign-in or sign-out just changed.
-    #[cfg(feature = "octet")]
     fn refresh_octet_models(&mut self, cx: &mut Context<Self>) {
         self.available_models = crate::octet::models::choices().ok().map(|choices| {
             choices
@@ -2936,7 +2826,6 @@ impl ChatView {
 
     fn select_thinking_level(&mut self, level: SharedString, cx: &mut Context<Self>) {
         self.thinking_level = Some(level.to_string());
-        #[cfg(feature = "octet")]
         if let Connection::Octet(handle) = &self.connection {
             if let Err(error) = handle.set_reasoning(level.to_string()) {
                 self.push_notice(Tone::Error, error);
@@ -3077,7 +2966,6 @@ impl ChatView {
     }
 
     /// Adds the approval card for a tool that needs this exact effect.
-    #[cfg(feature = "octet")]
     fn show_approval(&mut self, request: crate::octet::ApprovalRequest, cx: &mut Context<Self>) {
         let previous_len = self.rows.len();
         self.rows.push(Row::Approval {
@@ -3089,7 +2977,6 @@ impl ChatView {
     }
 
     /// Answers an approval card: one exact effect, allowed or refused.
-    #[cfg(feature = "octet")]
     fn answer_approval(&mut self, index: usize, approved: bool, cx: &mut Context<Self>) {
         let Some(Row::Approval { request, answered }) = self.rows.get_mut(index) else {
             return;
@@ -3162,12 +3049,8 @@ impl ChatView {
                 ChatStatus::Busy
             }
             Connection::Ready(_) => ChatStatus::Ready,
-            #[cfg(feature = "octet")]
             Connection::Octet(_) if self.running || self.pending_prompt => ChatStatus::Busy,
-            #[cfg(feature = "octet")]
             Connection::Octet(_) => ChatStatus::Ready,
-            #[cfg(not(feature = "octet"))]
-            Connection::Octet(never) => match *never {},
         }
     }
 
@@ -3175,10 +3058,7 @@ impl ChatView {
         let message = match &self.connection {
             Connection::Failed(message) | Connection::Exited(message) => message.clone(),
             Connection::Ready(_) => return None,
-            #[cfg(feature = "octet")]
             Connection::Octet(_) => return None,
-            #[cfg(not(feature = "octet"))]
-            Connection::Octet(never) => match *never {},
         };
         let colors = cx.theme().colors.clone();
         Some(
@@ -3609,7 +3489,6 @@ impl ChatView {
                     )
                     .into_any_element()
             }
-            #[cfg(feature = "octet")]
             Row::Approval { request, answered } => {
                 let destructive = request.confirmation.destructive;
                 let mut card = v_flex()
@@ -3682,14 +3561,11 @@ impl ChatView {
                 card.into_any_element()
             }
         };
-
-        #[cfg(feature = "octet")]
         let forkable = !matches!(
             row,
             Row::Notice { .. } | Row::Summary { .. } | Row::Dialog(_) | Row::Approval { .. }
         ) && self.can_fork();
-        #[cfg(not(feature = "octet"))]
-        let forkable = !matches!(
+            let forkable = !matches!(
             row,
             Row::Notice { .. } | Row::Summary { .. } | Row::Dialog(_)
         ) && self.can_fork();
@@ -3844,7 +3720,6 @@ impl ChatView {
     fn render_model_picker(&self, picker: &ModelPicker, cx: &mut Context<Self>) -> AnyElement {
         let colors = cx.theme().colors.clone();
         // Signing in replaces the list: one provider, one key, Enter to save.
-        #[cfg(feature = "octet")]
         if let Some(sign_in) = &picker.sign_in {
             return self.render_sign_in(sign_in, &colors, cx);
         }
@@ -3855,7 +3730,6 @@ impl ChatView {
         let mut highlighted_child = 0;
         let mut provider: Option<SharedString> = None;
         // octet's catalog, with the key the app would store for each provider.
-        #[cfg(feature = "octet")]
         let accounts = crate::octet::credentials::known();
         for (index, model) in models.iter().enumerate() {
             if provider.as_ref() != Some(&model.provider) {
@@ -3865,7 +3739,6 @@ impl ChatView {
                 let header = Label::new(model.provider_label.to_uppercase())
                     .size(LabelSize::XSmall)
                     .color(Color::Placeholder);
-                #[cfg(feature = "octet")]
                 let header = {
                     let account = accounts
                         .iter()
@@ -4063,7 +3936,6 @@ impl ChatView {
 
     /// The sign-in form in the picker: which provider, the key field, and what
     /// happens to the key.
-    #[cfg(feature = "octet")]
     fn render_sign_in(
         &self,
         sign_in: &SignIn,
@@ -4607,7 +4479,6 @@ fn format_time(at: i64, full: bool) -> String {
 /// message become rows the same way a live turn's events do: text and
 /// reasoning into an assistant row, calls into tool rows completed by the
 /// matching result, compactions and branch summaries into summary rows.
-#[cfg(feature = "octet")]
 fn octet_history_rows(
     branch: &[&crate::octet::history::Entry_],
     link_rules: &[SessionLinkRule],

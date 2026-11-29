@@ -698,63 +698,20 @@ impl HubView {
         .detach();
     }
 
-    /// Checks pi again (it may have been updated), then restarts each open
-    /// session with it.
+    /// Restarts each open session on the built-in agent, which rereads its
+    /// transcript and picks up updated extensions, skills and settings.
     fn restart_sessions(&mut self, cx: &mut Context<Self>) {
-        #[cfg(feature = "octet")]
-        if let Some(installation) = octet_backend_installation() {
-            let chats = self.open_chats();
-            for chat in &chats {
-                chat.update(cx, |chat, cx| chat.restart(installation.clone(), cx));
-            }
-            self.notice = Some((
-                match chats.len() {
-                    1 => "Reloaded 1 session.".to_string(),
-                    count => format!("Reloaded {count} sessions."),
-                },
-                Color::Default,
-            ));
-            cx.notify();
-            return;
+        let chats = self.open_chats();
+        for chat in &chats {
+            chat.update(cx, |chat, cx| chat.restart(cx));
         }
-        self.reloading_sessions = true;
-        let check = cx.background_spawn(async { pi::check_installation() });
-        self._reload_task = cx.spawn(async move |this, cx| {
-            let result = check.await;
-            this.update(cx, |this, cx| {
-                this.reloading_sessions = false;
-                match result {
-                    Ok(installation) => {
-                        eprintln!(
-                            "pi-gpui: reloading open sessions with pi {}",
-                            installation.version
-                        );
-                        let version = installation.version;
-                        AutoUpdater::global(cx)
-                            .update(cx, |updater, _| updater.set_pi_version(version));
-                        this.installation = InstallationState::Ready(installation.clone());
-                        let chats = this.open_chats();
-                        for chat in &chats {
-                            chat.update(cx, |chat, cx| chat.restart(installation.clone(), cx));
-                        }
-                        this.notice = Some((
-                            match chats.len() {
-                                1 => "Reloaded 1 session.".to_string(),
-                                count => format!("Reloaded {count} sessions."),
-                            },
-                            Color::Default,
-                        ));
-                        this.check_pi_updates(cx);
-                    }
-                    Err(error) => {
-                        eprintln!("pi-gpui: {error}");
-                        this.installation = InstallationState::Failed(error);
-                    }
-                }
-                cx.notify();
-            })
-            .ok();
-        });
+        self.notice = Some((
+            match chats.len() {
+                1 => "Reloaded 1 session.".to_string(),
+                count => format!("Reloaded {count} sessions."),
+            },
+            Color::Default,
+        ));
         cx.notify();
     }
 
@@ -1119,7 +1076,7 @@ impl HubView {
         self.start_chat_with(workspace, session, true, cx);
     }
 
-    /// Starts pi on a session; `activate` shows it in the main area.
+    /// Starts a session; `activate` shows it in the main area.
     fn start_chat_with(
         &mut self,
         workspace: &Path,
@@ -1127,32 +1084,13 @@ impl HubView {
         activate: bool,
         cx: &mut Context<Self>,
     ) -> Option<Entity<ChatView>> {
-        let installation = match &self.installation {
-            InstallationState::Ready(installation) => installation.clone(),
-            InstallationState::Checking => {
-                self.notice = Some((
-                    "pi is still being checked, try again in a moment.".to_string(),
-                    Color::Warning,
-                ));
-                cx.notify();
-                return None;
-            }
-            InstallationState::Failed(_) => {
-                self.notice = Some((
-                    "pi is not ready: see the steps in the main area.".to_string(),
-                    Color::Warning,
-                ));
-                cx.notify();
-                return None;
-            }
-        };
         let workspace_path = workspace.to_path_buf();
         let plugins = self.plugins.clone();
         let reveal = self
             .pending_reveal
             .take_if(|(file, _)| session.as_deref() == Some(file.as_path()))
             .map(|(_, line)| line);
-        let view = cx.new(|cx| ChatView::new(workspace_path, session, installation, plugins, cx));
+        let view = cx.new(|cx| ChatView::new(workspace_path, session, plugins, cx));
         if let Some(line) = reveal {
             view.update(cx, |view, cx| view.reveal_line(line, cx));
         }
@@ -1349,7 +1287,7 @@ impl HubView {
         .detach();
     }
 
-    /// `sessions.reload`: a fresh pi for one session, like ⌘⇧R does for all.
+    /// `sessions.reload`: a fresh agent for one session, like ⌘⇧R does for all.
     fn reload_session_for_plugin(
         &mut self,
         chat: Entity<ChatView>,
@@ -1358,35 +1296,15 @@ impl HubView {
         cx: &mut Context<Self>,
     ) {
         if chat.read(cx).is_running() && params["force"].as_bool() != Some(true) {
-            let error = "pi is working in this session; stop it first or pass force".to_string();
+            let error = "the agent is working in this session; stop it first or pass force"
+                .to_string();
             reply.finish(&self.plugins, Err(error), cx);
             return;
         }
-        let check = cx.background_spawn(async { pi::check_installation() });
-        cx.spawn(async move |this, cx| {
-            let result = check.await;
-            this.update(cx, |this, cx| {
-                let installation = match result {
-                    Ok(installation) => installation,
-                    Err(error) => {
-                        let message = error.to_string();
-                        this.installation = InstallationState::Failed(error);
-                        reply.finish(&this.plugins, Err(message), cx);
-                        cx.notify();
-                        return;
-                    }
-                };
-                let version = installation.version;
-                AutoUpdater::global(cx).update(cx, |updater, _| updater.set_pi_version(version));
-                this.installation = InstallationState::Ready(installation.clone());
-                chat.update(cx, |chat, cx| chat.restart(installation, cx));
-                let info = this.session_info(&chat, cx);
-                reply.finish(&this.plugins, Ok(info), cx);
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+        chat.update(cx, |chat, cx| chat.restart(cx));
+        let info = self.session_info(&chat, cx);
+        reply.finish(&self.plugins, Ok(info), cx);
+        cx.notify();
     }
 
     /// `app.checkUpdates`: checks the app (and stages a newer release) and

@@ -41,7 +41,6 @@ pub(super) struct TreeLine {
     pub id: String,
     /// The entry this one follows, for a backend whose fork cuts after an
     /// entry rather than before the next one.
-    #[cfg_attr(not(feature = "octet"), allow(dead_code))]
     pub parent: Option<String>,
     pub kind: NodeKind,
     /// Full text, for the preview and for editing a user message again.
@@ -128,7 +127,6 @@ pub(super) fn flatten(data: &Value) -> (Vec<TreeLine>, Option<usize>) {
 
 /// Flattens a stored octet session. The tree's own view of it, without the
 /// session: ids, parents, what each row says, and which path leads to the head.
-#[cfg(feature = "octet")]
 pub(super) fn from_session(
     entries: &[crate::octet::history::Entry_],
     labels: &std::collections::BTreeMap<String, String>,
@@ -468,8 +466,6 @@ mod tests {
         assert_eq!(branch_start(&lines, 5), 4);
         assert_eq!(branch_start(&lines, 3), 2);
     }
-
-    #[cfg(feature = "octet")]
     #[test]
     fn a_stored_octet_session_draws_the_same_tree() {
         use crate::octet::history::{Entry_, Role, Value_};
