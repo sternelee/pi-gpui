@@ -26,7 +26,6 @@ pub use form::{FormAnswer, FormQuestion, PromptForm};
 pub use settings::{PluginSetting, SettingKind};
 
 use crate::jsonl::{JsonlMessage, JsonlProcess};
-use crate::pi;
 use crate::sessions;
 use crate::ui::{Color, IconName};
 
@@ -471,10 +470,6 @@ impl PluginRegistry {
             _ => Err(format!("unknown method {method}")),
         };
         self.respond(reply, result);
-    }
-
-    pub fn pi_extensions(&self) -> &[PathBuf] {
-        &self.pi_extensions
     }
 
     pub fn frames(&self) -> &Entity<ViewFrames> {

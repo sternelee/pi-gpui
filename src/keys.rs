@@ -47,15 +47,6 @@ pub fn label(keys: &str) -> String {
     }
 }
 
-/// Shortcut labels inside a sentence, e.g. "… reload them (⌘⇧R)".
-pub fn in_text(text: &str) -> String {
-    if cfg!(target_os = "macos") {
-        text.to_string()
-    } else {
-        linux_text(text)
-    }
-}
-
 fn linux_binding(keys: &str) -> String {
     if let Some(found) = LINUX_OVERRIDES.iter().find(|entry| entry.0 == keys) {
         return found.1.to_string();
@@ -100,34 +91,9 @@ fn linux_label(keys: &str) -> String {
         .join(" ")
 }
 
-/// Translates every run that starts with a modifier symbol and ends at the
-/// next character that cannot be part of a shortcut.
-fn linux_text(text: &str) -> String {
-    let is_modifier = |character: char| "⌘⌃⌥⇧".contains(character);
-    let mut result = String::new();
-    let mut characters = text.chars().peekable();
-    while let Some(character) = characters.next() {
-        if !is_modifier(character) {
-            result.push(character);
-            continue;
-        }
-        let mut shortcut = String::from(character);
-        while let Some(&next) = characters.peek() {
-            if is_modifier(next) || next.is_alphanumeric() || next == '↩' || next == ',' {
-                shortcut.push(next);
-                characters.next();
-            } else {
-                break;
-            }
-        }
-        result.push_str(&linux_label(&shortcut));
-    }
-    result
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{linux_binding, linux_label, linux_text};
+    use super::{linux_binding, linux_label};
 
     #[test]
     fn linux_bindings() {
@@ -148,14 +114,5 @@ mod tests {
         assert_eq!(linux_label("⌘1"), "Ctrl+1");
         assert_eq!(linux_label("⌘,"), "Ctrl+,");
         assert_eq!(linux_label("⌘⇧C"), "Ctrl+Alt+C");
-    }
-
-    #[test]
-    fn linux_labels_in_sentences() {
-        assert_eq!(
-            linux_text("until you reload them (⌘⇧R)."),
-            "until you reload them (Ctrl+Shift+R)."
-        );
-        assert_eq!(linux_text("no shortcut here"), "no shortcut here");
     }
 }

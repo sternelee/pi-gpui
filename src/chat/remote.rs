@@ -101,8 +101,8 @@ impl ChatView {
             Some("pi is compacting the context; try again when it is done")
         } else if self.navigating.is_some() || self.forking.is_some() {
             Some("the session is switching branches; try again in a moment")
-        } else if !matches!(self.connection, Connection::Ready(_)) {
-            Some("pi is not running in this session")
+        } else if !matches!(self.connection, Connection::Octet(_)) {
+            Some("the agent is not running in this session")
         } else {
             None
         };

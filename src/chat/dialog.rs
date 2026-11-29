@@ -223,10 +223,8 @@ impl ChatView {
     pub(super) fn respond_dialog(&mut self, id: &str, mut response: Value) {
         response["type"] = json!("extension_ui_response");
         response["id"] = json!(id);
-        let result = match &self.connection {
-            Connection::Ready(process) => process.send(response),
-            _ => Err("pi is not connected".to_string()),
-        };
+        let _ = response;
+        let result: Result<(), String> = Err("extension dialogs come from the pi backend".to_string());
         if let Err(error) = result {
             self.push_notice(Tone::Error, error);
         }

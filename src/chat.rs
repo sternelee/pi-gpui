@@ -18,17 +18,15 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use futures::StreamExt as _;
-use futures::channel::mpsc;
 use gpui::{
-    Anchor, AnyElement, App, AsyncApp, Context, ElementId, Entity, EventEmitter, FocusHandle,
-    Focusable, FontWeight, Global, KeyBinding, ListAlignment, ListState, MouseButton, ScrollHandle,
-    SharedString, Subscription, Task, WeakEntity, Window, actions, anchored, deferred, div, list,
-    px,
+    Anchor, AnyElement, App, Context, ElementId, Entity, EventEmitter, FocusHandle, Focusable,
+    FontWeight, Global, KeyBinding, ListAlignment, ListState, MouseButton, ScrollHandle,
+    SharedString, Subscription, Task, Window, actions, anchored, deferred, div, list, px,
 };
 use serde_json::{Value, json};
 
 use crate::attachments::{self, Picture};
-use crate::jsonl::{JsonlMessage, JsonlProcess};
+use crate::jsonl::JsonlMessage;
 use crate::markdown::{self, Node};
 use crate::plugins::{self, CommandContext, PluginEvent, PluginRegistry};
 use crate::selectable::{SelectableText, TextSelection};
@@ -84,7 +82,6 @@ fn composer_placeholder() -> String {
 const PICKER_REOPEN_GUARD: Duration = Duration::from_millis(250);
 /// Upper bound of pi records applied per UI update, so a burst cannot hold
 /// the foreground thread long enough to delay input.
-const MAX_RECORDS_PER_UPDATE: usize = 256;
 const LIST_OVERDRAW: f32 = 600.;
 const CONTENT_MAX_WIDTH: f32 = 820.;
 /// Horizontal row padding; the fork button sits in the left one.
@@ -208,11 +205,9 @@ struct SignIn {
 }
 
 enum Connection {
-    Ready(JsonlProcess),
     /// octet's agent in this process (docs/OCTET_BACKEND.md).
     Octet(OctetHandle),
     Failed(String),
-    Exited(String),
 }
 type OctetHandle = crate::octet::session::SessionHandle;
 
@@ -436,7 +431,6 @@ pub struct ChatView {
     list_state: ListState,
     active_assistant: Option<usize>,
     tool_rows: HashMap<String, usize>,
-    next_request_id: u64,
     composer: Entity<TextInput>,
     focus_handle: FocusHandle,
     _events_task: Task<()>,
@@ -577,7 +571,6 @@ impl ChatView {
             list_state: ListState::new(0, ListAlignment::Bottom, px(LIST_OVERDRAW)),
             active_assistant: None,
             tool_rows: HashMap::new(),
-            next_request_id: 0,
             composer,
             focus_handle,
             _events_task: Task::ready(()),
@@ -655,15 +648,15 @@ impl ChatView {
     }
 
     /// Copies this session into a new one. On octet the copy is written by
-    /// `Session::fork_to` and the new file is opened as a session; on pi the
-    /// clone command does it inside the process. A clone keeps the whole
-    /// active branch, so the octet side names the head as the checkpoint.
+    /// `Session::fork_to`. A clone keeps the whole active branch, so the head
+    /// is named as the checkpoint explicitly (`None` there means an empty
+    /// session).
     fn clone_session(&mut self) -> Result<(), String> {
         if let Connection::Octet(handle) = &self.connection {
             let to = crate::octet::fresh_session_file(&self.workspace);
             return handle.fork_to(None, None, to);
         }
-        self.send(json!({ "type": "clone" })).map(|_| ())
+        Ok(())
     }
 
     /// A fork at a tree row: combined with [`Self::clone_session`], the only
@@ -886,11 +879,7 @@ impl ChatView {
     /// True from the moment a prompt is sent, so the sidebar reacts immediately.
     /// Whether a backend is up: pi's process or an octet session.
     fn connected(&self) -> bool {
-        match &self.connection {
-            Connection::Ready(_) => true,
-            Connection::Octet(_) => true,
-            _ => false,
-        }
+        matches!(self.connection, Connection::Octet(_))
     }
 
     pub fn is_running(&self) -> bool {
@@ -1275,29 +1264,13 @@ impl ChatView {
         cx.notify();
     }
 
-    /// Sends a pi command with a fresh request id and returns the id.
-    ///
-    /// Only the pi backend speaks this protocol. On octet the callers are the
-    /// pi-only surfaces (tree, compaction, model switching, stats) that are not
-    /// wired to octet yet, so say that instead of blaming a missing process.
-    fn send(&mut self, mut command: Value) -> Result<String, String> {
-        let Connection::Ready(process) = &self.connection else {
-            return Err(match self.connection {
-                Connection::Octet(_) => {
-                    "This session runs on octet; that command is not wired to it yet.".to_string()
-                }
-                Connection::Failed(_) | Connection::Exited(_) => {
-                    "the agent is not running".to_string()
-                }
-                Connection::Ready(_) => unreachable!(),
-            });
-        };
-        self.next_request_id += 1;
-        let id = format!("ui-{}", self.next_request_id);
-        if let Some(object) = command.as_object_mut() {
-            object.insert("id".into(), json!(id));
-        }
-        process.send(command).map(|()| id)
+    /// Sends a pi RPC command. The pi backend is gone, so this always fails:
+    /// the callers left behind are the slash surfaces that once mapped to pi
+    /// commands, and failing is exactly what they should report for a backend
+    /// that does not speak the protocol.
+    fn send(&mut self, command: Value) -> Result<String, String> {
+        let _ = (self, command);
+        Err("this command needs the pi backend, which is gone".to_string())
     }
 
     fn submit(&mut self, _: &Submit, window: &mut Window, cx: &mut Context<Self>) {
@@ -1407,12 +1380,9 @@ impl ChatView {
                 }
                 JsonlMessage::Malformed(line) => self.push_notice(
                     Tone::Warning,
-                    format!("Unrecognized line from pi: {}", truncate_chars(&line, 300)),
+                    format!("Unrecognized line: {}", truncate_chars(&line, 300)),
                 ),
-                JsonlMessage::Exited {
-                    status,
-                    stderr_tail,
-                } => self.on_process_exited(status, stderr_tail, &mut changed, cx),
+                JsonlMessage::Exited { .. } => {}
             }
         }
         self.inspect_new_links(cx);
@@ -1785,10 +1755,6 @@ impl ChatView {
                     }
                     self.reload_transcript(cx);
                 }
-            }
-            "get_commands" => {
-                self.slash_commands = slash::builtin();
-                self.slash_commands.extend(slash::from_pi(data));
             }
             "get_entries" => {
                 if let Some(view) = &mut self.tree {
@@ -2423,19 +2389,9 @@ impl ChatView {
             return;
         }
         self.forking = Some(Forking::Switching { edit: true });
-        // pi cuts before its entry; octet's fork keeps entries up to the cut,
-        // so the copy ends just before this message's parent instead.
-        let result = if matches!(self.connection, Connection::Octet(_)) {
-            // The copy ends before this message, so the message itself goes
-            // back into the composer, as pi's fork from a user message does.
-            self.fork_at(line.parent.clone(), Some(line.text.clone()))
-        } else {
-            self.send(json!({ "type": "fork", "entryId": line.id }))
-                .map(|_| ())
-        };
-            let result = self
-            .send(json!({ "type": "fork", "entryId": line.id }))
-            .map(|_| ());
+        // The copy ends before this message, so the message itself goes back
+        // into the composer, as a fork from a user message does.
+        let result = self.fork_at(line.parent.clone(), Some(line.text.clone()));
         if let Err(error) = result {
             self.forking = None;
             let previous_len = self.rows.len();
@@ -2634,16 +2590,7 @@ impl ChatView {
             sign_in: None,
             _filter_subscription: filter_subscription,
         });
-        // octet's levels came with the model; only pi asks its process.
-        let on_octet = matches!(self.connection, Connection::Octet(_));
-            let on_octet = false;
-        if !on_octet {
-            let mut commands = vec![json!({ "type": "get_available_thinking_levels" })];
-            if self.available_models.is_none() {
-                commands.push(json!({ "type": "get_available_models" }));
-            }
-            self.send_all(commands);
-        }
+        // The thinking levels came with the model; there is no process to ask.
         cx.notify();
     }
 
@@ -2931,31 +2878,6 @@ impl ChatView {
         }
     }
 
-    fn on_process_exited(
-        &mut self,
-        status: Option<std::process::ExitStatus>,
-        stderr_tail: String,
-        changed: &mut Vec<usize>,
-        cx: &mut Context<Self>,
-    ) {
-        self.running = false;
-        self.pending_prompt = false;
-        self.finish_streaming(changed);
-        self.close_dialog(dialog::DialogState::Closed, changed, cx);
-        self.queued_dialog_answer = None;
-        self.fail_plugin_calls(cx);
-        let status =
-            status.map_or_else(|| "unknown status".to_string(), |status| status.to_string());
-        let mut text = format!("pi exited ({status}).");
-        let stderr_tail = stderr_tail.trim();
-        if !stderr_tail.is_empty() {
-            text.push('\n');
-            text.push_str(stderr_tail);
-        }
-        self.connection = Connection::Exited(text.clone());
-        self.push_notice(Tone::Error, text);
-    }
-
     fn push_notice(&mut self, tone: Tone, text: String) {
         if tone != Tone::Info {
             eprintln!("pi-gpui: {text}");
@@ -3044,11 +2966,7 @@ impl ChatView {
     /// Coarse state for the window title bar.
     pub fn status(&self) -> ChatStatus {
         match &self.connection {
-            Connection::Failed(_) | Connection::Exited(_) => ChatStatus::Stopped,
-            Connection::Ready(_) if self.running || self.pending_prompt || self.loading_history => {
-                ChatStatus::Busy
-            }
-            Connection::Ready(_) => ChatStatus::Ready,
+            Connection::Failed(_) => ChatStatus::Stopped,
             Connection::Octet(_) if self.running || self.pending_prompt => ChatStatus::Busy,
             Connection::Octet(_) => ChatStatus::Ready,
         }
@@ -3056,8 +2974,7 @@ impl ChatView {
 
     fn render_connection_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let message = match &self.connection {
-            Connection::Failed(message) | Connection::Exited(message) => message.clone(),
-            Connection::Ready(_) => return None,
+            Connection::Failed(message) => message.clone(),
             Connection::Octet(_) => return None,
         };
         let colors = cx.theme().colors.clone();
@@ -3564,10 +3481,6 @@ impl ChatView {
         let forkable = !matches!(
             row,
             Row::Notice { .. } | Row::Summary { .. } | Row::Dialog(_) | Row::Approval { .. }
-        ) && self.can_fork();
-            let forkable = !matches!(
-            row,
-            Row::Notice { .. } | Row::Summary { .. } | Row::Dialog(_)
         ) && self.can_fork();
         let sent_at = match row {
             Row::User { at, .. } | Row::Assistant { at, .. } => *at,
@@ -4289,12 +4202,12 @@ impl Render for ChatView {
         let colors = cx.theme().colors.clone();
         let body = if self.rows.is_empty() {
             let content = match &self.connection {
-                Connection::Ready(_) | Connection::Octet(_) if self.loading_history => v_flex()
+                Connection::Octet(_) if self.loading_history => v_flex()
                     .items_center()
                     .gap(px(10.))
                     .child(Spinner::new().size(IconSize::Large).color(Color::Muted))
                     .child(LoadingLabel::new("Loading session history…")),
-                Connection::Ready(_) | Connection::Octet(_) => v_flex()
+                Connection::Octet(_) => v_flex()
                     .items_center()
                     .gap(px(8.))
                     .child(
@@ -4312,7 +4225,7 @@ impl Render for ChatView {
                         .size(LabelSize::Small)
                         .color(Color::Placeholder),
                     ),
-                Connection::Failed(_) | Connection::Exited(_) => v_flex(),
+                Connection::Failed(_) => v_flex(),
             };
             div()
                 .flex_1()
@@ -4410,28 +4323,6 @@ impl Render for ChatView {
             .child(self.render_composer(window, cx))
             .children(tree_overlay)
             .children(log_overlay)
-    }
-}
-
-async fn pump_events(
-    this: WeakEntity<ChatView>,
-    mut receiver: mpsc::Receiver<JsonlMessage>,
-    cx: &mut AsyncApp,
-) {
-    while let Some(first) = receiver.next().await {
-        let mut batch = vec![first];
-        while batch.len() < MAX_RECORDS_PER_UPDATE {
-            match receiver.try_recv() {
-                Ok(message) => batch.push(message),
-                Err(_) => break,
-            }
-        }
-        if this
-            .update(cx, |this, cx| this.apply_batch(batch, cx))
-            .is_err()
-        {
-            return;
-        }
     }
 }
 

@@ -13,8 +13,6 @@ mod keys;
 mod markdown;
 mod octet;
 mod open_url;
-mod pi;
-mod pi_updates;
 mod platform;
 mod plugins;
 mod selectable;
@@ -49,23 +47,8 @@ actions!(
 fn main() {
     #[cfg(target_os = "macos")]
     migrate_data_directory();
-    // A build without the backend ignores PI_GPUI_BACKEND=octet; say so rather
-    // than silently starting pi.
-    if false
-        && matches!(
-            std::env::var("PI_GPUI_BACKEND").as_deref(),
-            Ok("octet") | Ok("OCTET")
-        )
-    {
-        eprintln!("pi-gpui: this build has no octet backend; run `cargo run --features octet`");
-    }
     if matches!(std::env::args().nth(1).as_deref(), Some("--version" | "-V")) {
         println!("pi-gpui {}", env!("CARGO_PKG_VERSION"));
-        return;
-    }
-    // Release tooling: the pi versions this build supports, as JSON.
-    if std::env::args().nth(1).as_deref() == Some("--pi-compat") {
-        println!("{}", pi::compatibility_json());
         return;
     }
     // The octet session catalog without the window, for the same reason.
@@ -75,26 +58,16 @@ fn main() {
             .map(PathBuf::from)
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
         octet::debug_sessions(workspace);
-            {
-            let _ = workspace;
-            eprintln!("pi-gpui: built without the octet backend (--features octet)");
-            std::process::exit(2);
-        }
         return;
     }
-    // One octet turn without the window: the backend's own check while it is
-    // built (docs/OCTET_BACKEND.md). Reads the route from the environment.
+    // One octet turn without the window: the backend's own check
+    // (docs/OCTET_BACKEND.md). Reads the route from the environment.
     if std::env::args().nth(1).as_deref() == Some("--octet-turn") {
         let prompt = std::env::args().nth(2).unwrap_or_else(|| {
             eprintln!("pi-gpui: --octet-turn needs a prompt");
             std::process::exit(2);
         });
         octet::debug_turn(prompt);
-            {
-            let _ = prompt;
-            eprintln!("pi-gpui: built without the octet backend (--features octet)");
-            std::process::exit(2);
-        }
         return;
     }
     // Usage: pi-gpui [workspace | pi-gpui://link]. A workspace is added to

@@ -6,24 +6,17 @@
 //! useful ones itself on top of RPC commands.
 
 use gpui::SharedString;
-use serde_json::Value;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Source {
     /// Implemented by the app.
     App,
-    Extension,
-    Prompt,
-    Skill,
 }
 
 impl Source {
     pub(super) fn label(self) -> &'static str {
         match self {
             Source::App => "app",
-            Source::Extension => "extension",
-            Source::Prompt => "prompt",
-            Source::Skill => "skill",
         }
     }
 }
@@ -82,36 +75,6 @@ pub(super) fn builtin() -> Vec<SlashCommand> {
 }
 
 /// pi's commands from a `get_commands` response.
-pub(super) fn from_pi(data: &Value) -> Vec<SlashCommand> {
-    data["commands"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|command| {
-            let name = command["name"].as_str()?;
-            if name == crate::pi::NAVIGATE_COMMAND {
-                return None;
-            }
-            let source = match command["source"].as_str() {
-                Some("prompt") => Source::Prompt,
-                Some("skill") => Source::Skill,
-                _ => Source::Extension,
-            };
-            Some(SlashCommand {
-                name: name.to_string().into(),
-                description: command["description"]
-                    .as_str()
-                    .map(|text| crate::sessions::one_line(text, 120))
-                    .unwrap_or_default()
-                    .into(),
-                source,
-                arguments: None,
-                keys: None,
-            })
-        })
-        .collect()
-}
-
 /// The command name being typed: the text is `/` plus a name without spaces.
 pub(super) fn typed_query(text: &str) -> Option<&str> {
     let query = text.strip_prefix('/')?;
@@ -170,7 +133,7 @@ mod tests {
         commands.push(SlashCommand {
             name: "skill:commit".into(),
             description: "Create a git commit".into(),
-            source: Source::Skill,
+            source: Source::App,
             arguments: None,
             keys: None,
         });

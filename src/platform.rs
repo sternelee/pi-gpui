@@ -308,7 +308,7 @@ pub async fn pick_folders(prompt: &str) -> Result<Option<Vec<std::path::PathBuf>
 }
 
 /// The same panel, choosing one file instead: a release archive to install.
-#[cfg(all(target_os = "macos", feature = "octet"))]
+#[cfg(target_os = "macos")]
 pub async fn pick_file(prompt: &str) -> Result<Option<Vec<std::path::PathBuf>>, String> {
     pick(prompt, Choice::OneFile).await
 }
@@ -410,15 +410,11 @@ use std::ffi::{OsStr, OsString};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
 /// How long a login shell may take to answer `command -v`.
 pub const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
-
-/// Where `node` was last found, for [`path_with_executable_dir`].
-static NODE_DIRECTORY: RwLock<Option<PathBuf>> = RwLock::new(None);
 
 pub fn find_executable(name: &str) -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("PATH")
@@ -459,36 +455,11 @@ pub fn find_executable(name: &str) -> Option<PathBuf> {
         .filter(|path| path.is_file())
 }
 
-/// Finds `node` for a pi that has none next to it and keeps its directory for
-/// `path_with_executable_dir`. Every check looks again, so "Check again" picks
-/// up a node installed or switched since. Blocking.
-pub(crate) fn remember_node_directory(executable: &Path) {
-    let beside_pi = executable
-        .parent()
-        .is_some_and(|directory| directory.join("node").is_file());
-    let directory = if beside_pi {
-        None
-    } else {
-        find_executable("node").and_then(|node| node.parent().map(Path::to_path_buf))
-    };
-    if let Ok(mut remembered) = NODE_DIRECTORY.write() {
-        *remembered = directory;
-    }
-}
-
 /// pi is usually a `#!/usr/bin/env node` script, so the child needs `node` on
 /// PATH: the executable's directory comes first (nvm puts `node` there), and
 /// a node found elsewhere by the last check goes last. Does not block.
 pub fn path_with_executable_dir(executable: &Path) -> OsString {
-    let node_directory = NODE_DIRECTORY
-        .read()
-        .ok()
-        .and_then(|remembered| remembered.clone());
-    child_path(
-        executable,
-        std::env::var_os("PATH").as_deref(),
-        node_directory.as_deref(),
-    )
+    child_path(executable, std::env::var_os("PATH").as_deref(), None)
 }
 
 /// `node_directory` goes after the inherited PATH: it only fills the gap when

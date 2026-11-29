@@ -20,8 +20,6 @@ use crate::chat::{ChatEvent, ChatStatus, ChatView, DetailsExpanded};
 use crate::diff::DiffPanel;
 use crate::dock::{DockSide, Docks, PanelKind};
 use crate::file_tree::{FilesEvent, FilesPanel};
-use crate::pi::{self, Installation};
-use crate::pi_updates;
 use crate::platform;
 use crate::plugins::{
     CommandContext, PluginEvent, PluginRegistry, PluginReply, PluginRequest, PluginSetting,
@@ -136,39 +134,14 @@ pub fn bind_keys(cx: &mut App) {
 
 /// What the status bar calls the agent.
 fn agent_label() -> &'static str {
-    if octet_backend() { "octet" } else { "pi" }
-}
-
-/// Whether this session runs on octet.
-fn octet_backend() -> bool {
-    #[cfg(feature = "octet")]
-    {
-        crate::octet::enabled()
-    }
-    #[cfg(not(feature = "octet"))]
-    {
-        false
-    }
-}
-
-/// The "installation" the UI shows while the agent is octet: no binary to find,
-/// the version is the crate's.
-#[cfg(feature = "octet")]
-fn octet_backend_installation() -> Option<pi::Installation> {
-    crate::octet::enabled().then(|| pi::Installation {
-        executable: std::env::current_exe().unwrap_or_default(),
-        version: pi::Version::find_in(crate::octet::VERSION).unwrap_or(pi::Version {
-            major: 0,
-            minor: 0,
-            patch: 0,
-        }),
-    })
+    "octet"
 }
 
 enum InstallationState {
+    /// The startup moment before the first session opens; the agent is this
+    /// binary, so there is nothing to look up or version-gate.
     Checking,
-    Ready(Installation),
-    Failed(pi::CheckError),
+    Ready,
 }
 
 #[derive(PartialEq, Eq)]
@@ -210,12 +183,6 @@ impl Renaming {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum UpdatePopover {
-    Pi,
-    Extensions,
-}
-
 /// Text fields of the open Settings page (the other controls need no state).
 struct SettingsPage {
     /// The page scrolls; without a handle `overflow_y_scroll` never moves.
@@ -226,12 +193,10 @@ struct SettingsPage {
     plugin_fields: std::collections::HashMap<String, Entity<TextInput>>,
     /// octet's extension bundles: what the last read found, and the output of
     /// the last install, update or removal.
-    #[cfg(feature = "octet")]
     extensions: ExtensionsPage,
 }
 
 /// The extension section of the settings page.
-#[cfg(feature = "octet")]
 #[derive(Default)]
 struct ExtensionsPage {
     /// `None` until the first read finishes.
@@ -402,13 +367,6 @@ pub struct HubView {
     /// Tab order set by dragging; open sessions missing here go last.
     tab_order: Vec<gpui::EntityId>,
 
-    /// Available pi and extension updates (applied only on request).
-    pi_updates: pi_updates::Updates,
-    update_popover: Option<UpdatePopover>,
-    update_popover_closed_at: Option<std::time::Instant>,
-    /// What `pi update` is doing right now.
-    pi_updating: Option<String>,
-    _pi_updates_task: Task<()>,
     focus_handle: FocusHandle,
     plugins: Entity<PluginRegistry>,
     _plugin_subscriptions: Vec<Subscription>,
@@ -460,15 +418,6 @@ impl HubView {
                 }
             }
             cx.notify();
-        })
-        .detach();
-        // Installed or updated pi in a terminal? Coming back checks again.
-        cx.observe_window_activation(window, |this: &mut Self, window, cx| {
-            if window.is_window_active()
-                && matches!(this.installation, InstallationState::Failed(_))
-            {
-                this.check_installation(cx);
-            }
         })
         .detach();
         let state_path = state_file_path();
@@ -563,11 +512,6 @@ impl HubView {
             panels_follow: None,
             tab_order: Vec::new(),
 
-            pi_updates: pi_updates::Updates::default(),
-            update_popover: None,
-            update_popover_closed_at: None,
-            pi_updating: None,
-            _pi_updates_task: Task::ready(()),
             focus_handle: cx.focus_handle(),
             plugins,
             _plugin_subscriptions: plugin_subscriptions,
@@ -773,51 +717,18 @@ impl HubView {
 
     fn check_installation(&mut self, cx: &mut Context<Self>) {
         // With octet there is nothing to find or version-gate: the agent is
-        // this binary.
-        #[cfg(feature = "octet")]
-        if let Some(installation) = octet_backend_installation() {
-            self.installation = InstallationState::Ready(installation);
-            match self.pending_open.take() {
-                Some((path, Some(session))) => self.open_session(&path, session, cx),
-                Some((path, None)) => self.start_chat(&path, None, cx),
-                None => {}
-            }
-            cx.notify();
-            return;
-        }
-        self.installation = InstallationState::Checking;
-        let check = cx.background_spawn(async { pi::check_installation() });
-        // Sessions start once plugins are known, so pi gets their extensions.
-        // Reading a plugin folder can wait on a macOS permission prompt; do
-        // not hold the sessions for that.
+        // this binary. Sessions still wait for the plugin folder to be read,
+        // so their extensions are known when they open.
+        self.installation = InstallationState::Ready;
         let plugins_loaded = self.plugins.read(cx).loaded();
         let patience = cx.background_executor().timer(PLUGIN_LOAD_PATIENCE);
         self._check_task = cx.spawn(async move |this, cx| {
-            let result = check.await;
             futures::future::select(Box::pin(plugins_loaded), Box::pin(patience)).await;
             this.update(cx, |this, cx| {
-                match result {
-                    Ok(installation) => {
-                        eprintln!(
-                            "pi-gpui: using pi {} from {}",
-                            installation.version,
-                            installation.executable.display()
-                        );
-                        let version = installation.version;
-                        AutoUpdater::global(cx)
-                            .update(cx, |updater, _| updater.set_pi_version(version));
-                        this.installation = InstallationState::Ready(installation);
-                        this.check_pi_updates(cx);
-                        match this.pending_open.take() {
-                            Some((path, Some(session))) => this.open_session(&path, session, cx),
-                            Some((path, None)) => this.start_chat(&path, None, cx),
-                            None => {}
-                        }
-                    }
-                    Err(error) => {
-                        eprintln!("pi-gpui: {error}");
-                        this.installation = InstallationState::Failed(error);
-                    }
+                match this.pending_open.take() {
+                    Some((path, Some(session))) => this.open_session(&path, session, cx),
+                    Some((path, None)) => this.start_chat(&path, None, cx),
+                    None => {}
                 }
                 cx.notify();
             })
@@ -1257,34 +1168,21 @@ impl HubView {
             );
             return;
         };
-        let InstallationState::Ready(installation) = &self.installation else {
-            reply.finish(&plugins, Err("pi is not ready yet".into()), cx);
+        // octet's store has no session name, so the app keeps one, exactly as
+        // the sidebar's own rename does.
+        if let Some(holder) = sessions::foreign_lease_holder(&file) {
+            reply.finish(
+                &plugins,
+                Err(format!("the session is open in {holder}")),
+                cx,
+            );
             return;
-        };
-        let installation = installation.clone();
-        self.renaming_sessions.insert(file.clone());
+        }
+        self.session_names.insert(file.clone(), name.clone());
+        self.save(cx);
+        self.load_sessions(&workspace, cx);
+        reply.finish(&plugins, Ok(json!({})), cx);
         cx.notify();
-        let task = cx.background_spawn({
-            let file = file.clone();
-            let workspace = workspace.clone();
-            async move {
-                if let Some(holder) = sessions::foreign_lease_holder(&file) {
-                    return Err(format!("the session is open in {holder}"));
-                }
-                pi::rename_session(installation, workspace, file, name).await
-            }
-        });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            this.update(cx, |this, cx| {
-                this.renaming_sessions.remove(&file);
-                this.load_sessions(&workspace, cx);
-                reply.finish(&this.plugins, result.map(|()| json!({})), cx);
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
     }
 
     /// `sessions.reload`: a fresh agent for one session, like ⌘⇧R does for all.
@@ -1307,24 +1205,13 @@ impl HubView {
         cx.notify();
     }
 
-    /// `app.checkUpdates`: checks the app (and stages a newer release) and
-    /// pi with its packages, then answers with both.
+    /// `app.checkUpdates`: checks for a newer release of the app and answers
+    /// with its status.
     fn check_updates_for_plugin(&mut self, reply: PluginReply, cx: &mut Context<Self>) {
-        let installation = match &self.installation {
-            InstallationState::Ready(installation) => Some(installation.clone()),
-            _ => None,
-        };
-        let pi_version = installation
-            .as_ref()
-            .map(|installation| installation.version);
-        let pi_check = cx.background_spawn(async move {
-            installation.map(|installation| pi_updates::check(&installation))
-        });
         let updater = AutoUpdater::global(cx);
         let current = updater.read(cx).current_version();
         let app_check = updater.update(cx, |updater, cx| updater.check_and_wait(cx));
         cx.spawn(async move |this, cx| {
-            let pi = pi_check.await;
             let status = app_check.await.unwrap_or(UpdateStatus::Idle);
             this.update(cx, |this, cx| {
                 let mut app = json!({ "version": current.to_string() });
@@ -1339,27 +1226,7 @@ impl HubView {
                     }
                     _ => app["status"] = json!("upToDate"),
                 }
-                let mut result = json!({ "app": app });
-                if let Some(updates) = pi {
-                    result["pi"] = json!({
-                        "version": pi_version.map(|version| version.to_string()),
-                        "available": updates.pi.map(|version| version.to_string()),
-                    });
-                    result["packages"] = updates
-                        .packages
-                        .iter()
-                        .map(|package| {
-                            json!({
-                                "source": package.source,
-                                "name": package.name,
-                                "current": package.current,
-                                "available": package.latest,
-                            })
-                        })
-                        .collect();
-                    this.pi_updates = updates;
-                }
-                reply.finish(&this.plugins, Ok(result), cx);
+                reply.finish(&this.plugins, Ok(json!({ "app": app })), cx);
                 cx.notify();
             })
             .ok();
@@ -1655,7 +1522,6 @@ impl HubView {
     /// hub (notifying a view also dirties its ancestors), so it does not count.
     fn sidebar_is_animating(&self, cx: &App) -> bool {
         matches!(self.installation, InstallationState::Checking)
-            || self.pi_updating.is_some()
             || self.reloading_sessions
             || self.opening_session.is_some()
             || self.plugins.read(cx).has_busy_status()
@@ -1679,10 +1545,6 @@ impl HubView {
             .child(
                 div()
                     .id("sidebar-scroll")
-                    .when(
-                        matches!(self.installation, InstallationState::Failed(_)),
-                        |this| this.opacity(0.55),
-                    )
                     .flex_1()
                     .min_h(px(0.))
                     .overflow_y_scroll()
@@ -2890,8 +2752,7 @@ impl HubView {
         }
         // octet records no session name, so the app keeps it: the row reads
         // this map, and opening the session does not undo it.
-        #[cfg(feature = "octet")]
-        if crate::octet::enabled()
+            if crate::octet::enabled()
             && let Some(file) = row.file.clone()
         {
             self.session_names.insert(file, name.clone());
@@ -2907,47 +2768,24 @@ impl HubView {
             view.update(cx, |chat, _| chat.rename(&name));
             return;
         }
+        // A session no window has open: the name lives in the app's own map,
+        // since the store records none. The lease check still applies, so a
+        // terminal running the same session is not silently overridden.
         let Some(file) = row.file.clone() else {
             return;
         };
-        let InstallationState::Ready(installation) = &self.installation else {
+        if let Some(holder) = sessions::foreign_lease_holder(&file) {
             self.notice = Some((
-                "pi is not ready yet; try again in a moment.".to_string(),
+                format!("This session is open in {holder}. Rename it there or close it first."),
                 Color::Warning,
             ));
+            cx.notify();
             return;
-        };
-        let installation = installation.clone();
-        self.renaming_sessions.insert(file.clone());
-        let workspace = row.workspace.clone();
-        let task = cx.background_spawn({
-            let file = file.clone();
-            let workspace = workspace.clone();
-            async move {
-                if let Some(holder) = sessions::foreign_lease_holder(&file) {
-                    return Err(format!(
-                        "This session is open in {holder}. Rename it there or close it first."
-                    ));
-                }
-                pi::rename_session(installation, workspace, file, name).await
-            }
-        });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            this.update(cx, |this, cx| {
-                this.renaming_sessions.remove(&file);
-                if let Err(error) = result {
-                    this.notice = Some((
-                        format!("Could not rename the session: {error}"),
-                        Color::Warning,
-                    ));
-                }
-                this.load_sessions(&workspace, cx);
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+        }
+        self.session_names.insert(file.clone(), name);
+        self.save(cx);
+        self.load_sessions(&row.workspace, cx);
+        cx.notify();
     }
 
     fn toggle_hidden(&mut self, file: PathBuf, cx: &mut Context<Self>) {
@@ -3116,8 +2954,7 @@ impl HubView {
         }
         // octet keeps its own `.trash` beside the session, which is where its
         // own delete puts a file; a pi session still goes to the system Trash.
-        #[cfg(feature = "octet")]
-        if crate::octet::enabled() && crate::octet::sessions::owns(&file) {
+            if crate::octet::enabled() && crate::octet::sessions::owns(&file) {
             match crate::octet::sessions::trash(&file) {
                 Ok(_) => {
                     self.hidden_sessions.remove(&file);
@@ -3162,47 +2999,13 @@ impl HubView {
             InstallationState::Checking => h_flex()
                 .gap(px(6.))
                 .child(Spinner::new().size(IconSize::XSmall))
-                .child(LoadingLabel::new("Checking pi…").size(LabelSize::Small))
+                .child(LoadingLabel::new("Starting octet…").size(LabelSize::Small))
                 .into_any_element(),
-            InstallationState::Ready(installation) => {
-                let untested = installation.is_untested();
-                let buttons = self.render_update_buttons(cx);
-                h_flex()
-                    .gap(px(6.))
-                    .child(self.render_pi_version(installation, untested))
-                    .child(div().flex_1())
-                    .children(buttons)
-                    .into_any_element()
-            }
-            InstallationState::Failed(error) => {
-                let (color, label) = match error {
-                    pi::CheckError::NotFound => (Color::Error, "pi not installed".to_string()),
-                    pi::CheckError::VersionUnreadable { .. } => {
-                        (Color::Error, "pi did not start".to_string())
-                    }
-                    pi::CheckError::Unsupported { installation }
-                        if installation.version < pi::MIN_PI =>
-                    {
-                        (
-                            Color::Warning,
-                            format!("{} {} · update needed", agent_label(), installation.version),
-                        )
-                    }
-                    pi::CheckError::Unsupported { installation } => (
-                        Color::Accent,
-                        format!(
-                            "{} {} · not supported yet",
-                            agent_label(),
-                            installation.version
-                        ),
-                    ),
-                };
-                h_flex()
-                    .gap(px(6.))
-                    .child(Indicator::dot(color))
-                    .child(Label::new(label).size(LabelSize::Small).color(Color::Muted))
-                    .into_any_element()
-            }
+            InstallationState::Ready => h_flex()
+                .gap(px(6.))
+                .child(self.render_pi_version())
+                .child(div().flex_1())
+                .into_any_element(),
         };
 
         // The status bar's right end holds the one way into Settings that is
@@ -3292,231 +3095,6 @@ impl HubView {
             .into_any_element()
     }
 
-    /// Shown instead of the main area while pi cannot be used: what is wrong
-    /// and the exact next step, with commands ready to copy.
-    fn render_pi_setup(&self, error: &pi::CheckError, cx: &mut Context<Self>) -> AnyElement {
-        let colors = cx.theme().colors.clone();
-        let (icon, icon_color, title, text): (IconName, Color, String, String) = match error {
-            pi::CheckError::NotFound => (
-                IconName::Terminal,
-                Color::Muted,
-                "Install pi to get started".to_string(),
-                "Pi GPUI is a window for the pi coding agent. Install pi once; your models, extensions and sessions are shared with the terminal.".to_string(),
-            ),
-            pi::CheckError::Unsupported { installation } if installation.version < pi::MIN_PI => (
-                IconName::Warning,
-                Color::Warning,
-                "Update pi".to_string(),
-                format!(
-                    "pi {} is installed. This app needs pi {} or newer.",
-                    installation.version,
-                    pi::MIN_PI
-                ),
-            ),
-            pi::CheckError::Unsupported { installation } => (
-                IconName::Refresh,
-                Color::Accent,
-                format!("pi {}.{} is newer than this app", installation.version.major, installation.version.minor),
-                format!(
-                    "This version of Pi GPUI supports pi {}.x. A newer app version may support pi {}.",
-                    pi::MIN_PI.major,
-                    installation.version.major
-                ),
-            ),
-            pi::CheckError::VersionUnreadable { .. } => (
-                IconName::Warning,
-                Color::Error,
-                "Could not start pi".to_string(),
-                "pi was found, but `pi --version` did not answer.".to_string(),
-            ),
-        };
-
-        let command = |id: &'static str, label: &'static str, command: String| {
-            let copy = command.clone();
-            v_flex()
-                .gap(px(6.))
-                .child(
-                    Label::new(label)
-                        .size(LabelSize::XSmall)
-                        .color(Color::Placeholder),
-                )
-                .child(
-                    h_flex()
-                        .gap(px(8.))
-                        .pl(px(12.))
-                        .pr(px(6.))
-                        .py(px(6.))
-                        .rounded(px(8.))
-                        .border_1()
-                        .border_color(colors.border_variant)
-                        .bg(colors.code_block_background)
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .font_family(
-                                    crate::settings::Settings::get(cx)
-                                        .buffer_font_family
-                                        .clone(),
-                                )
-                                .text_size(px(12.5))
-                                .text_color(colors.text)
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .child(command),
-                        )
-                        .child(Button::new(id, "Copy").style(ButtonStyle::Filled).on_click(
-                            move |_, _, cx| {
-                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy.clone()))
-                            },
-                        )),
-                )
-                .into_any_element()
-        };
-        let hint = |text: String| {
-            Label::new(text)
-                .size(LabelSize::Small)
-                .color(Color::Placeholder)
-                .into_any_element()
-        };
-        let check_again = Button::new("setup-check-again", "Check again")
-            .icon(IconName::Refresh)
-            .style(ButtonStyle::Tinted(TintColor::Accent))
-            .on_click(cx.listener(|this, _, _, cx| this.check_installation(cx)));
-        let auto_check = h_flex()
-            .gap(px(6.))
-            .child(
-                Icon::new(IconName::Refresh)
-                    .size(IconSize::XSmall)
-                    .color(Color::Placeholder),
-            )
-            .child(hint(
-                "Also checks again when you return to the app".to_string(),
-            ));
-
-        let mut body: Vec<AnyElement> = Vec::new();
-        let mut actions = h_flex().gap(px(12.)).mt(px(8.));
-        let details: Option<String>;
-        match error {
-            pi::CheckError::NotFound => {
-                body.push(command(
-                    "copy-installer",
-                    "Installer",
-                    "curl -fsSL https://pi.dev/install.sh | sh".to_string(),
-                ));
-                body.push(command(
-                    "copy-npm",
-                    "Or with npm (Node.js 22.19+)",
-                    "npm install -g --ignore-scripts @earendil-works/pi-coding-agent".to_string(),
-                ));
-                actions = actions.child(check_again).child(
-                    Button::new("setup-docs", "pi documentation")
-                        .on_click(|_, _, cx| cx.open_url("https://pi.dev")),
-                );
-                details = Some(
-                    "Installed somewhere unusual? Set PI_EXECUTABLE to its path and reopen the app."
-                        .to_string(),
-                );
-            }
-            pi::CheckError::Unsupported { installation } if installation.version < pi::MIN_PI => {
-                body.push(command(
-                    "copy-update",
-                    "Run in a terminal",
-                    "pi update".to_string(),
-                ));
-                body.push(hint(
-                    "Installed with npm? Run the npm install command again instead.".to_string(),
-                ));
-                actions = actions.child(check_again);
-                details = Some(format!("Found {}", installation.executable.display()));
-            }
-            pi::CheckError::Unsupported { installation } => {
-                actions = actions
-                    .child(
-                        Button::new("setup-app-update", "Check for Updates")
-                            .icon(IconName::Refresh)
-                            .style(ButtonStyle::Tinted(TintColor::Accent))
-                            .on_click(|_, _, cx| {
-                                AutoUpdater::global(cx)
-                                    .update(cx, |updater, cx| updater.check(true, cx))
-                            }),
-                    )
-                    .child(
-                        Button::new("setup-check-pi", "Check pi again")
-                            .on_click(cx.listener(|this, _, _, cx| this.check_installation(cx))),
-                    );
-                details = Some(format!(
-                    "Found pi {} at {}",
-                    installation.version,
-                    installation.executable.display()
-                ));
-            }
-            pi::CheckError::VersionUnreadable {
-                executable,
-                details: error,
-            } => {
-                body.push(command("copy-error", "Error", error.clone()));
-                body.push(hint(
-                    "pi needs Node.js 22.19 or newer on the same PATH.".to_string(),
-                ));
-                actions = actions.child(check_again);
-                details = Some(format!("Found {}", executable.display()));
-            }
-        }
-        let shows_auto_check = !matches!(
-            error,
-            pi::CheckError::Unsupported { installation } if installation.version >= pi::MIN_PI
-        );
-
-        div()
-            .flex_1()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                v_flex()
-                    .w(px(520.))
-                    .gap(px(14.))
-                    .child(
-                        div()
-                            .size(px(44.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(12.))
-                            .border_1()
-                            .border_color(colors.border_variant)
-                            .bg(colors.elevated_surface_background)
-                            .child(Icon::new(icon).size(IconSize::Medium).color(icon_color)),
-                    )
-                    .child(
-                        v_flex()
-                            .gap(px(6.))
-                            .child(
-                                div()
-                                    .text_size(px(20.))
-                                    .line_height(px(28.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(title),
-                            )
-                            .child(Label::new(text).color(Color::Muted)),
-                    )
-                    .children(body)
-                    .child(actions)
-                    .when(shows_auto_check, |this| this.child(auto_check))
-                    .when_some(details, |this, details| {
-                        this.child(
-                            div()
-                                .pt(px(12.))
-                                .border_t_1()
-                                .border_color(colors.border_variant)
-                                .child(hint(details)),
-                        )
-                    }),
-            )
-            .into_any_element()
-    }
 
     fn open_settings(&mut self, _: &OpenSettings, window: &mut Window, cx: &mut Context<Self>) {
         let settings = Settings::get(cx).clone();
@@ -3535,12 +3113,10 @@ impl HubView {
                 ui_font: text_field(settings.ui_font_family.clone(), ".SystemUIFont", cx),
                 code_font: text_field(settings.buffer_font_family.clone(), "JetBrains Mono NL", cx),
                 plugin_fields: Default::default(),
-                #[cfg(feature = "octet")]
-                extensions: ExtensionsPage::default(),
+                            extensions: ExtensionsPage::default(),
             });
             self.ensure_plugin_fields(cx);
-            #[cfg(feature = "octet")]
-            self.read_extensions(cx);
+                    self.read_extensions(cx);
         }
         window.focus(&self.focus_handle, cx);
         cx.notify();
@@ -3909,12 +3485,7 @@ impl HubView {
             }
         }
 
-        // The extension section only exists on the octet backend: pi has its
-        // own plugin registry, which this page already covers.
-        #[cfg(feature = "octet")]
         let extension_rows = self.render_extensions(page, &row, cx);
-        #[cfg(not(feature = "octet"))]
-        let extension_rows: Vec<AnyElement> = Vec::new();
 
         let path_label = sessions::display_path(&path);
         let header = h_flex()
@@ -4034,7 +3605,6 @@ impl HubView {
     }
 
     /// A short name for an action, for the output heading.
-    #[cfg(feature = "octet")]
     fn action_label(action: &crate::octet::extensions::Action) -> String {
         use crate::octet::extensions::Action;
         match action {
@@ -4052,7 +3622,6 @@ impl HubView {
     /// Everything here shells out to octet: its installer is private, and its
     /// one public entry reads our own argv. See
     /// `docs/OCTET_BACKEND.md#extension-packages`.
-    #[cfg(feature = "octet")]
     fn render_extensions(
         &self,
         page: &SettingsPage,
@@ -4307,7 +3876,6 @@ impl HubView {
 
     /// Reads what octet has installed, on a background task: it touches the
     /// filesystem, and the page must not block on it.
-    #[cfg(feature = "octet")]
     fn read_extensions(&mut self, cx: &mut Context<Self>) {
         let read = cx.background_spawn(async { crate::octet::extensions::installed() });
         cx.spawn(async move |this, cx| {
@@ -4326,7 +3894,6 @@ impl HubView {
     /// Runs one extension action through the user's octet, then re-reads the
     /// list: an install changes it, a failed one may have left a directory
     /// behind, and octet's own record is the only truth about both.
-    #[cfg(feature = "octet")]
     fn run_extension_action(
         &mut self,
         action: crate::octet::extensions::Action,
@@ -4365,7 +3932,6 @@ impl HubView {
     }
 
     /// Picks a local release archive for `octet extension install --path`.
-    #[cfg(feature = "octet")]
     fn pick_extension_archive(&mut self, cx: &mut Context<Self>) {
         #[cfg(target_os = "macos")]
         let picker = platform::pick_file("Choose a release archive");
@@ -4514,385 +4080,21 @@ impl HubView {
         }
     }
 
-    /// Looks for pi and package updates in the background.
-    fn check_pi_updates(&mut self, cx: &mut Context<Self>) {
-        let InstallationState::Ready(installation) = &self.installation else {
-            return;
-        };
-        let installation = installation.clone();
-        let check = cx.background_spawn(async move { pi_updates::check(&installation) });
-        self._pi_updates_task = cx.spawn(async move |this, cx| {
-            let updates = check.await;
-            this.update(cx, |this, cx| {
-                this.pi_updates = updates;
-                cx.notify();
-            })
-            .ok();
-        });
-    }
-
-    fn toggle_update_popover(&mut self, popover: UpdatePopover, cx: &mut Context<Self>) {
-        if self.update_popover == Some(popover) {
-            self.update_popover = None;
-        } else if self
-            .update_popover_closed_at
-            .is_none_or(|closed| closed.elapsed() > std::time::Duration::from_millis(250))
-        {
-            self.update_popover = Some(popover);
-        }
-        cx.notify();
-    }
-
-    fn close_update_popover(&mut self, cx: &mut Context<Self>) {
-        if self.update_popover.take().is_some() {
-            self.update_popover_closed_at = Some(std::time::Instant::now());
-            cx.notify();
-        }
-    }
-
-    /// Runs `pi update <args>` and reports back. Open sessions keep the pi
-    /// and extensions they started with until they are reopened.
-    fn run_pi_update(&mut self, label: String, args: Vec<String>, cx: &mut Context<Self>) {
-        let InstallationState::Ready(installation) = &self.installation else {
-            return;
-        };
-        if self.pi_updating.is_some() {
-            return;
-        }
-        self.update_popover = None;
-        self.pi_updating = Some(label.clone());
-        let installation = installation.clone();
-        let updates_pi = args.is_empty();
-        let target = args.clone();
-        let job = cx.background_spawn(async move {
-            let args: Vec<&str> = args.iter().map(String::as_str).collect();
-            pi_updates::run(&installation, &args)
-        });
-        cx.spawn(async move |this, cx| {
-            let result = job.await;
-            this.update(cx, |this, cx| {
-                this.pi_updating = None;
-                let open_sessions = this.workspaces.iter().any(|entry| !entry.chats.is_empty());
-                let reopen = if open_sessions {
-                    crate::keys::in_text(
-                        " Open sessions keep the previous version until you reload them (⌘⇧R).",
-                    )
-                } else {
-                    String::new()
-                };
-                if result.is_ok() {
-                    // Drop what was just updated right away; the re-check
-                    // below takes a few seconds (npm, `pi list`).
-                    match target.as_slice() {
-                        [] => this.pi_updates.pi = None,
-                        [flag] if flag == "--extensions" => this.pi_updates.packages.clear(),
-                        sources => this
-                            .pi_updates
-                            .packages
-                            .retain(|package| !sources.contains(&package.source)),
-                    }
-                }
-                this.notice = Some(match result {
-                    Ok(_) => (format!("{label}: done.{reopen}"), Color::Default),
-                    Err(error) => (format!("{label} failed: {error}"), Color::Warning),
-                });
-                if updates_pi {
-                    // The version gate runs again and then looks for updates.
-                    this.check_installation(cx);
-                } else {
-                    this.check_pi_updates(cx);
-                }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-        cx.notify();
-    }
-
-    fn render_pi_version(&self, installation: &Installation, untested: bool) -> AnyElement {
+    /// The footer's agent line: the backend is this binary, so the version is
+    /// the crate's.
+    fn render_pi_version(&self) -> AnyElement {
         h_flex()
             .id("pi-version")
             .gap(px(6.))
-            .child(Indicator::dot(if untested {
-                Color::Warning
-            } else {
-                Color::Success
-            }))
+            .child(Indicator::dot(Color::Success))
             .child(
-                Label::new(if untested {
-                    format!("{} {} · not tested yet", agent_label(), installation.version)
-                } else {
-                    format!("{} {}", agent_label(), installation.version)
-                })
-                .size(LabelSize::Small)
-                .color(Color::Muted),
-            )
-            .when(untested, |this| {
-                this.tooltip(Tooltip::text(format!(
-                    "This app was tested with pi up to {}.{}.x. It should work; check for app updates.",
-                    pi::TESTED_PI.major,
-                    pi::TESTED_PI.minor
-                )))
-            })
-            .into_any_element()
-    }
-
-    /// Buttons next to the pi version: a pi update and package updates.
-    fn render_update_buttons(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mut buttons = Vec::new();
-        if let Some(label) = &self.pi_updating {
-            buttons.push(
-                h_flex()
-                    .gap(px(4.))
-                    .child(Spinner::new().size(IconSize::XSmall))
-                    .child(LoadingLabel::new(label.clone()).size(LabelSize::XSmall))
-                    .into_any_element(),
-            );
-            return buttons;
-        }
-        let colors = cx.theme().colors.clone();
-        let chip = |id: &'static str,
-                    text: String,
-                    accent: bool,
-                    popover: UpdatePopover,
-                    cx: &mut Context<Self>| {
-            let open = self.update_popover == Some(popover);
-            h_flex()
-                .id(id)
-                .h(px(20.))
-                .px(px(6.))
-                .gap(px(3.))
-                .rounded(px(5.))
-                .border_1()
-                .border_color(if accent {
-                    colors.text_accent.opacity(0.35)
-                } else {
-                    colors.border_variant
-                })
-                .when(open, |this| this.bg(colors.ghost_element_selected))
-                .hover(|style| style.bg(colors.ghost_element_hover))
-                .cursor_pointer()
-                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                .on_click(
-                    cx.listener(move |this, _, _, cx| this.toggle_update_popover(popover, cx)),
-                )
-                .child(
-                    Icon::new(IconName::ArrowUp)
-                        .size(IconSize::XSmall)
-                        .color(if accent { Color::Accent } else { Color::Muted }),
-                )
-                .child(Label::new(text).size(LabelSize::XSmall).color(if accent {
-                    Color::Accent
-                } else {
-                    Color::Muted
-                }))
-        };
-        if let Some(version) = self.pi_updates.pi {
-            let accent =
-                pi_updates::compatibility(version) != pi_updates::PiCompatibility::NeedsAppUpdate;
-            let element = chip(
-                "pi-update",
-                format!("pi {version}"),
-                accent,
-                UpdatePopover::Pi,
-                cx,
-            );
-            buttons.push(self.with_update_popover(element, UpdatePopover::Pi, cx));
-        }
-        let count = self.pi_updates.packages.len();
-        if count > 0 {
-            let text = if count == 1 {
-                "1 extension".to_string()
-            } else {
-                format!("{count} extensions")
-            };
-            let element = chip(
-                "extension-updates",
-                text,
-                true,
-                UpdatePopover::Extensions,
-                cx,
-            );
-            buttons.push(self.with_update_popover(element, UpdatePopover::Extensions, cx));
-        }
-        buttons
-    }
-
-    fn with_update_popover(
-        &self,
-        button: gpui::Stateful<gpui::Div>,
-        popover: UpdatePopover,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let content = (self.update_popover == Some(popover)).then(|| match popover {
-            UpdatePopover::Pi => self.render_pi_update_popover(cx),
-            UpdatePopover::Extensions => self.render_extension_popover(cx),
-        });
-        div()
-            .relative()
-            .flex_none()
-            .child(button)
-            .when_some(content, |this, content| {
-                this.child(
-                    div().absolute().top_0().left_0().child(
-                        deferred(
-                            anchored()
-                                .anchor(gpui::Anchor::BottomLeft)
-                                .snap_to_window_with_margin(px(8.))
-                                .child(div().pb(px(6.)).child(content)),
-                        )
-                        .with_priority(1),
-                    ),
-                )
-            })
-            .into_any_element()
-    }
-
-    fn update_popover_frame(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
-        let colors = cx.theme().colors.clone();
-        v_flex()
-            .id("update-popover")
-            .w(px(320.))
-            .p(px(12.))
-            .gap(px(10.))
-            .rounded(px(10.))
-            .border_1()
-            .border_color(colors.border)
-            .bg(colors.elevated_surface_background)
-            .shadow_lg()
-            .occlude()
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_update_popover(cx)))
-    }
-
-    fn render_pi_update_popover(&self, cx: &mut Context<Self>) -> AnyElement {
-        let Some(latest) = self.pi_updates.pi else {
-            return div().into_any_element();
-        };
-        let current = match &self.installation {
-            InstallationState::Ready(installation) => installation.version.to_string(),
-            _ => "?".to_string(),
-        };
-        let (note, color, allowed) = match pi_updates::compatibility(latest) {
-            pi_updates::PiCompatibility::Supported => (
-                "Works with this version of Pi GPUI.".to_string(),
-                Color::Success,
-                true,
-            ),
-            pi_updates::PiCompatibility::Untested => (
-                format!(
-                    "Not tested with this app yet (tested up to {}.{}.x). It should work; if something breaks, check for app updates.",
-                    pi::TESTED_PI.major,
-                    pi::TESTED_PI.minor
-                ),
-                Color::Warning,
-                true,
-            ),
-            pi_updates::PiCompatibility::NeedsAppUpdate => (
-                format!(
-                    "This app supports pi {}.x. Update Pi GPUI first, or wait for a version that supports pi {}.",
-                    pi::MIN_PI.major,
-                    latest.major
-                ),
-                Color::Error,
-                false,
-            ),
-        };
-        self.update_popover_frame(cx)
-            .child(
-                Label::new("pi update")
+                Label::new(format!("{} {}", agent_label(), crate::octet::VERSION))
                     .size(LabelSize::Small)
-                    .color(Color::Placeholder),
-            )
-            .child(Label::new(format!("{current} → {latest}")).weight(FontWeight::MEDIUM))
-            .child(Label::new(note).size(LabelSize::Small).color(color))
-            .child(
-                h_flex()
-                    .gap(px(8.))
-                    .child(
-                        Button::new("run-pi-update", "Update pi")
-                            .style(ButtonStyle::Tinted(TintColor::Accent))
-                            .disabled(!allowed)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.run_pi_update(
-                                    format!("Updating pi to {latest}"),
-                                    Vec::new(),
-                                    cx,
-                                )
-                            })),
-                    )
-                    .when(!allowed, |this| {
-                        this.child(
-                            Button::new("pi-update-app", "Check for app updates").on_click(
-                                |_, _, cx| {
-                                    AutoUpdater::global(cx)
-                                        .update(cx, |updater, cx| updater.check(true, cx))
-                                },
-                            ),
-                        )
-                    }),
+                    .color(Color::Muted),
             )
             .into_any_element()
     }
 
-    fn render_extension_popover(&self, cx: &mut Context<Self>) -> AnyElement {
-        let packages = self.pi_updates.packages.clone();
-        let rows: Vec<AnyElement> = packages
-            .iter()
-            .enumerate()
-            .map(|(index, package)| {
-                let source = package.source.clone();
-                let label = format!("Updating {}", package.name);
-                h_flex()
-                    .gap(px(8.))
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .child(Label::new(package.name.clone()).size(LabelSize::Small))
-                            .child(
-                                Label::new(format!("{} → {}", package.current, package.latest))
-                                    .size(LabelSize::XSmall)
-                                    .color(Color::Muted),
-                            ),
-                    )
-                    .child(
-                        Button::new(
-                            ElementId::Name(format!("update-extension-{index}").into()),
-                            "Update",
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.run_pi_update(label.clone(), vec![source.clone()], cx)
-                        })),
-                    )
-                    .into_any_element()
-            })
-            .collect();
-        let count = packages.len();
-        self.update_popover_frame(cx)
-            .child(
-                Label::new("Extension updates")
-                    .size(LabelSize::Small)
-                    .color(Color::Placeholder),
-            )
-            .children(rows)
-            .when(count > 1, |this| {
-                this.child(
-                    h_flex().child(
-                        Button::new("update-all-extensions", format!("Update all {count}"))
-                            .style(ButtonStyle::Tinted(TintColor::Accent))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.run_pi_update(
-                                    format!("Updating {count} extensions"),
-                                    vec!["--extensions".to_string()],
-                                    cx,
-                                )
-                            })),
-                    ),
-                )
-            })
-            .into_any_element()
-    }
 
     fn render_title_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.theme().colors.clone();
@@ -5341,10 +4543,7 @@ impl Render for HubView {
                         AnyView::from(chat.clone()).cached(StyleRefinement::default().size_full()),
                     )
                     .into_any_element(),
-                None => match &self.installation {
-                    InstallationState::Failed(error) => self.render_pi_setup(error, cx),
-                    _ => self.render_placeholder(cx).into_any_element(),
-                },
+                None => self.render_placeholder(cx).into_any_element(),
             }
         };
 

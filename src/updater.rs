@@ -19,13 +19,53 @@ use futures::channel::oneshot;
 use gpui::{App, AppContext as _, Context, Entity, Global, Task};
 use serde_json::Value;
 
-use crate::pi::Version;
 
 /// The GitHub repository this build updates from and links to its About page.
 ///
 /// Baked in by `build.rs` from the checkout's `origin` remote (or
 /// `PI_GPUI_REPOSITORY`), so a fork updates from its own releases instead of
 /// quietly installing the upstream's builds over itself.
+/// A semantic version, as releases and this binary both carry it. Field order
+/// makes the derived ordering compare major, then minor, then patch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Version {
+    pub major: u64,
+    pub minor: u64,
+    pub patch: u64,
+}
+
+impl Version {
+    /// Finds the first `x.y.z` in `text`, ignoring prefixes such as `v`.
+    pub fn find_in(text: &str) -> Option<Self> {
+        text.split(|character: char| !(character.is_ascii_digit() || character == '.'))
+            .find_map(|candidate| {
+                let mut parts = candidate.split('.');
+                let major = parts.next()?.parse().ok()?;
+                let minor = parts.next()?.parse().ok()?;
+                let patch = parts.next()?.parse().ok()?;
+                Some(Self {
+                    major,
+                    minor,
+                    patch,
+                })
+            })
+    }
+
+    pub fn app() -> Self {
+        Self {
+            major: env!("CARGO_PKG_VERSION_MAJOR").parse().unwrap_or(0),
+            minor: env!("CARGO_PKG_VERSION_MINOR").parse().unwrap_or(0),
+            patch: env!("CARGO_PKG_VERSION_PATCH").parse().unwrap_or(0),
+        }
+    }
+}
+
+impl std::fmt::Display for Version {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}.{}.{}", self.major, self.minor, self.patch)
+    }
+}
+
 pub const REPOSITORY: &str = env!("PI_GPUI_REPOSITORY");
 
 /// The repository's page, for the About links.
@@ -124,10 +164,6 @@ impl AutoUpdater {
 
     pub fn take_updated_from(&mut self) -> Option<String> {
         self.updated_from.take()
-    }
-
-    pub fn set_pi_version(&mut self, version: Version) {
-        self.pi = Some(version);
     }
 
     /// A check whose result comes back through the receiver (and shows in
