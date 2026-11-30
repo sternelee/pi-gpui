@@ -421,6 +421,10 @@ pub struct ChatView {
     /// Composer text at which the user closed the menu with Esc.
     slash_dismissed: Option<SharedString>,
     slash_scroll: ScrollHandle,
+    /// The transcript and composer use the whole width instead of a readable
+    /// column. Per session, because a wide table is worth it in one chat and
+    /// not in the next.
+    wide: bool,
     /// Effect categories the user allowed for the rest of this session
     /// ("always allow" on an approval card). octet's confirmation protocol is
     /// one effect at a time, so the session-level habit lives here.
@@ -558,6 +562,7 @@ impl ChatView {
             forked: false,
             slash_commands: slash::builtin(),
             slash_highlight: 0,
+            wide: false,
             allowed_effects: std::collections::HashSet::new(),
             slash_dismissed: None,
             slash_scroll: ScrollHandle::new(),
@@ -3073,6 +3078,7 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let wide = self.wide;
         let Some(row) = self.rows.get(index) else {
             return div().into_any_element();
         };
@@ -3573,7 +3579,7 @@ impl ChatView {
                 div()
                     .relative()
                     .w_full()
-                    .max_w(px(CONTENT_MAX_WIDTH))
+                    .when(!wide, |this| this.max_w(px(CONTENT_MAX_WIDTH)))
                     .child(content)
                     .when_some(sent_at, |this, at| {
                         // A small pill on the row's top edge, like a chat app's
@@ -4067,8 +4073,20 @@ impl ChatView {
             .into_any_element()
     }
 
+    /// Whether the transcript and composer use the whole width.
+    pub fn wide(&self) -> bool {
+        self.wide
+    }
+
+    /// Switches between the readable column and the full width.
+    pub fn toggle_wide(&mut self, cx: &mut Context<Self>) {
+        self.wide = !self.wide;
+        cx.notify();
+    }
+
     fn render_composer(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.theme().colors.clone();
+        let wide = self.wide;
         let ready = self.connected();
         let composer_focus = self.composer.read(cx).focus_handle(cx);
         let focused = composer_focus.is_focused(window);
@@ -4209,7 +4227,7 @@ impl ChatView {
             .child(
                 v_flex()
                     .w_full()
-                    .max_w(px(CONTENT_MAX_WIDTH))
+                    .when(!wide, |this| this.max_w(px(CONTENT_MAX_WIDTH)))
                     .gap(px(6.))
                     .child(activity_line)
                     .child(

@@ -64,6 +64,7 @@ icons! {
     Info => "info",
     LoadCircle => "load_circle",
     Maximize => "maximize",
+    Wide => "wide",
     ListTree => "list_tree",
     Message => "message",
     Microphone => "microphone",

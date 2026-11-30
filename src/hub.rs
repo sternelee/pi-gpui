@@ -1697,6 +1697,7 @@ impl HubView {
                         .border_b_1()
                         .border_color(colors.border_variant),
                 )
+                .children(self.render_wide_toggle(cx))
                 .into_any_element(),
         )
     }
@@ -3049,6 +3050,41 @@ impl HubView {
 
     /// The tab that stands for a full-page surface: the page's name, its icon,
     /// and its close button. Same strip as the session tabs so the two line up.
+    /// The wide-screen switch at the right end of the session tab strip: it
+    /// belongs to one session, so it appears only when one is open.
+    fn render_wide_toggle(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let chat = self.active_chat.clone()?;
+        let wide = chat.read(cx).wide();
+        Some(
+            div()
+                .flex_none()
+                .h_full()
+                .pr(px(8.))
+                .pl(px(4.))
+                .flex()
+                .items_center()
+                .border_b_1()
+                .border_color(cx.theme().colors.border_variant)
+                .child(
+                    IconButton::new("toggle-wide", IconName::Wide)
+                        .size(ButtonSize::Compact)
+                        .icon_size(IconSize::Small)
+                        .toggle_state(wide)
+                        .tooltip(Tooltip::text(if wide {
+                            "Use a readable column"
+                        } else {
+                            "Use the whole width"
+                        }))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(chat) = this.active_chat.clone() {
+                                chat.update(cx, |chat, cx| chat.toggle_wide(cx));
+                            }
+                        })),
+                )
+                .into_any_element(),
+        )
+    }
+
     fn render_page_tab(
         &self,
         name: &'static str,
