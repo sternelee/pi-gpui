@@ -3716,20 +3716,29 @@ impl HubView {
             );
         }
 
-        // What is installed, with the two actions that apply to one.
+        // What is installed, with the actions that apply to one.
         for entry in installed {
-            let update = control(
-                "Update",
-                format!("extension-update:{}", entry.id),
-                !running,
-                Action::Update(entry.id.clone()),
-            );
             let remove = control(
                 "Remove",
                 format!("extension-remove:{}", entry.id),
                 !running,
                 Action::Remove(entry.id.clone()),
             );
+            // An official bundle is released once per octet version and pins
+            // that version exactly (`requires_octet = "=0.10.7"`), so the only
+            // thing an update could bring is a bundle for a different octet -
+            // which this build refuses to load anyway. A bundle this build
+            // accepts is therefore already the newest one, and Update would
+            // download the identical bytes.
+            let up_to_date = entry.requires_octet == format!("={}", crate::octet::VERSION);
+            let update = (!up_to_date).then(|| {
+                control(
+                    "Update",
+                    format!("extension-update:{}", entry.id),
+                    !running,
+                    Action::Update(entry.id.clone()),
+                )
+            });
             rows.push(
                 h_flex()
                     .gap(px(24.))
@@ -3752,7 +3761,19 @@ impl HubView {
                                 .truncate(),
                             ),
                     )
-                    .child(h_flex().gap(px(6.)).child(update).child(remove))
+                    .child(
+                        h_flex()
+                            .gap(px(6.))
+                            .when(up_to_date, |this| {
+                                this.child(
+                                    Label::new("Up to date")
+                                        .size(LabelSize::XSmall)
+                                        .color(Color::Placeholder),
+                                )
+                            })
+                            .children(update)
+                            .child(remove),
+                    )
                     .into_any_element(),
             );
         }
