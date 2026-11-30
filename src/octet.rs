@@ -32,6 +32,61 @@ pub enum Channel {
     Reasoning,
 }
 
+/// The kind of effect an approval covers, so a session can remember "allow
+/// every write" without also allowing every shell command.
+///
+/// octet classifies each effect itself (`ToolEffect::policy_label`) and puts
+/// that label in the confirmation's technical detail, which is a stable
+/// machine-readable value - unlike the human prompt, which is prose.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum EffectKind {
+    /// A file in the workspace is created, written or edited.
+    WorkspaceMutation,
+    /// A process runs, with the workspace as its directory.
+    HostProcess,
+    /// A command that changes the machine outside the workspace.
+    HostMutation,
+    /// Anything else octet asks about (a new tool, a new effect type).
+    Other,
+}
+
+impl EffectKind {
+    /// Reads octet's own label out of the technical detail.
+    fn from_technical_detail(detail: Option<&str>) -> Self {
+        let Some(label) = detail
+            .and_then(|text| text.lines().find_map(|line| line.strip_prefix("effect: ")))
+        else {
+            return Self::Other;
+        };
+        match label.trim() {
+            "workspace_mutation" => Self::WorkspaceMutation,
+            "host_process" => Self::HostProcess,
+            "host_mutation" => Self::HostMutation,
+            _ => Self::Other,
+        }
+    }
+
+    /// Whether "always allow" may be offered for it.
+    ///
+    /// `destructive` cannot decide this: octet's approval path sets it to
+    /// `true` for every effect, so it says nothing about how far an effect
+    /// reaches. The effect's own kind does: work inside the project may be
+    /// allowed in bulk, changes outside it and anything unclassified may not.
+    pub fn bulk_allowed(self) -> bool {
+        matches!(self, Self::WorkspaceMutation | Self::HostProcess)
+    }
+
+    /// What an approval card calls it.
+    pub fn noun(self) -> &'static str {
+        match self {
+            Self::WorkspaceMutation => "changes to files in this project",
+            Self::HostProcess => "commands",
+            Self::HostMutation => "changes outside this project",
+            Self::Other => "other actions",
+        }
+    }
+}
+
 /// A tool the policy wants the user to approve, answered exactly once.
 #[derive(Clone)]
 pub struct ApprovalRequest {
@@ -44,6 +99,11 @@ impl ApprovalRequest {
     /// Answers the tool: `true` allows this one exact effect.
     pub fn respond(&self, approved: bool) {
         self.confirmation.respond(approved);
+    }
+
+    /// Which kind of effect this card is asking about.
+    pub fn kind(&self) -> EffectKind {
+        EffectKind::from_technical_detail(self.confirmation.technical_detail.as_deref())
     }
 }
 
@@ -376,5 +436,74 @@ mod session_file_tests {
         assert!(!second.exists());
         unsafe { std::env::remove_var("OCTET_SESSION_FILE") };
         std::fs::remove_dir_all(&workspace).ok();
+    }
+}
+
+#[cfg(test)]
+mod effect_kind_tests {
+    use super::EffectKind;
+
+    #[test]
+    fn octets_own_labels_are_read_from_the_technical_detail() {
+        // The shape octet emits: the label is the first line, followed by the
+        // intent digest and the argument projection.
+        let detail = |label: &str| {
+            format!("effect: {label}\ncomplete intent sha256: abc\nbounded argument projection:\n{{}}")
+        };
+        assert_eq!(
+            EffectKind::from_technical_detail(Some(&detail("workspace_mutation"))),
+            EffectKind::WorkspaceMutation
+        );
+        assert_eq!(
+            EffectKind::from_technical_detail(Some(&detail("host_process"))),
+            EffectKind::HostProcess
+        );
+        assert_eq!(
+            EffectKind::from_technical_detail(Some(&detail("host_mutation"))),
+            EffectKind::HostMutation
+        );
+    }
+
+    #[test]
+    fn an_unknown_or_missing_label_is_other() {
+        assert_eq!(EffectKind::from_technical_detail(None), EffectKind::Other);
+        assert_eq!(
+            EffectKind::from_technical_detail(Some("no label here")),
+            EffectKind::Other
+        );
+        assert_eq!(
+            EffectKind::from_technical_detail(Some("effect: network")),
+            EffectKind::Other
+        );
+    }
+
+    #[test]
+    fn only_contained_effects_offer_always_allow() {
+        // Work inside the project may be allowed in bulk; reaching outside it,
+        // or an effect octet has no label for, may not.
+        assert!(EffectKind::WorkspaceMutation.bulk_allowed());
+        assert!(EffectKind::HostProcess.bulk_allowed());
+        assert!(!EffectKind::HostMutation.bulk_allowed());
+        assert!(!EffectKind::Other.bulk_allowed());
+    }
+
+    #[test]
+    fn each_kind_has_a_readable_noun() {
+        for kind in [
+            EffectKind::WorkspaceMutation,
+            EffectKind::HostProcess,
+            EffectKind::HostMutation,
+            EffectKind::Other,
+        ] {
+            assert!(!kind.noun().is_empty());
+        }
+    }
+
+    #[test]
+    fn the_prompt_is_never_parsed() {
+        // "Write this file?" happens to contain "file"; the label must not
+        // depend on prose, which octet is free to reword.
+        let prose = "Write this file?\nsome detail";
+        assert_eq!(EffectKind::from_technical_detail(Some(prose)), EffectKind::Other);
     }
 }

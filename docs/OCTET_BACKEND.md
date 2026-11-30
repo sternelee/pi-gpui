@@ -142,6 +142,20 @@ compiled behind `--no-default-features` until stage 5 deletes it.
    `ApprovalDenied`. The broker waits up to five minutes; a run that ends first
    answers `false` for the cards it leaves; the card stays marked *Allowed once*
    or *Denied*.
+
+   **Always allow** is the session's, not octet's: the confirmation protocol is
+   one effect at a time and its grant is bound to that exact intent, so there is
+   nothing above `true`/`false` to pass. The app keeps a set of effect *kinds*
+   it may answer by itself, keys them off octet's own label in the
+   confirmation's technical detail (`effect: workspace_mutation`,
+   `host_process`, …) rather than the human prompt, and says so in the
+   transcript each time it answers without asking. Only `workspace_mutation`
+   and `host_process` may be allowed in bulk - work inside the project; changes
+   outside it and unlabelled effects keep asking. The composer shows what is
+   allowed and one click to start asking again.
+
+   `confirmation.destructive` cannot be used for this: octet's approval path
+   sets it to `true` for every effect, so it would hide the button everywhere.
 4. **Product** (in progress):
    - done: model picker on octet's own catalog and default model (below); the
      session catalog read from octet's store (`src/octet/sessions.rs`);

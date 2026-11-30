@@ -274,6 +274,21 @@ enum ToolStatus {
     Failed,
 }
 
+/// What the user chose on an approval card.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ApprovalDecision {
+    AllowOnce,
+    /// Allow this, and every later effect of the same kind, for this session.
+    AlwaysAllow,
+    Deny,
+}
+
+impl ApprovalDecision {
+    fn allows(self) -> bool {
+        matches!(self, Self::AllowOnce | Self::AlwaysAllow)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tone {
     Info,
@@ -406,6 +421,10 @@ pub struct ChatView {
     /// Composer text at which the user closed the menu with Esc.
     slash_dismissed: Option<SharedString>,
     slash_scroll: ScrollHandle,
+    /// Effect categories the user allowed for the rest of this session
+    /// ("always allow" on an approval card). octet's confirmation protocol is
+    /// one effect at a time, so the session-level habit lives here.
+    allowed_effects: std::collections::HashSet<crate::octet::EffectKind>,
     compacting: bool,
     tree: Option<TreeView>,
     /// The full output of one tool call (the row's log button).
@@ -539,6 +558,7 @@ impl ChatView {
             forked: false,
             slash_commands: slash::builtin(),
             slash_highlight: 0,
+            allowed_effects: std::collections::HashSet::new(),
             slash_dismissed: None,
             slash_scroll: ScrollHandle::new(),
             compacting: false,
@@ -2889,6 +2909,14 @@ impl ChatView {
 
     /// Adds the approval card for a tool that needs this exact effect.
     fn show_approval(&mut self, request: crate::octet::ApprovalRequest, cx: &mut Context<Self>) {
+        // A kind the user allowed for this session answers itself: the card
+        // would otherwise be the same question, already answered, every time.
+        let kind = request.kind();
+        if self.allowed_effects.contains(&kind) {
+            request.respond(true);
+            self.note_allowed(kind);
+            return;
+        }
         let previous_len = self.rows.len();
         self.rows.push(Row::Approval {
             request,
@@ -2898,17 +2926,36 @@ impl ChatView {
         cx.notify();
     }
 
+    /// Says, in the transcript, that an effect was allowed without asking -
+    /// a silent auto-approval would be the one rule this app does not break.
+    fn note_allowed(&mut self, kind: crate::octet::EffectKind) {
+        self.push_notice(
+            Tone::Info,
+            format!("Allowed {} for this session.", kind.noun()),
+        );
+    }
+
     /// Answers an approval card: one exact effect, allowed or refused.
-    fn answer_approval(&mut self, index: usize, approved: bool, cx: &mut Context<Self>) {
+    fn answer_approval(
+        &mut self,
+        index: usize,
+        decision: ApprovalDecision,
+        cx: &mut Context<Self>,
+    ) {
         let Some(Row::Approval { request, answered }) = self.rows.get_mut(index) else {
             return;
         };
         if answered.is_some() {
             return;
         }
-        request.respond(approved);
-        *answered = Some(approved);
+        let kind = request.kind();
+        request.respond(decision.allows());
+        *answered = Some(decision.allows());
         self.list_state.splice(index..index + 1, 1);
+        if decision == ApprovalDecision::AlwaysAllow {
+            self.allowed_effects.insert(kind);
+            self.note_allowed(kind);
+        }
         cx.notify();
     }
 
@@ -3407,14 +3454,22 @@ impl ChatView {
                     .into_any_element()
             }
             Row::Approval { request, answered } => {
-                let destructive = request.confirmation.destructive;
+                let kind = request.kind();
+                // octet marks every effect `destructive`, so that flag cannot
+                // colour the card; the effect's own kind can. Only the two
+                // kinds that reach outside the session's work get the warning
+                // border, or the colour would mean nothing.
+                let warn = matches!(
+                    kind,
+                    crate::octet::EffectKind::HostMutation | crate::octet::EffectKind::Other
+                );
                 let mut card = v_flex()
                     .gap(px(8.))
                     .p(px(10.))
                     .rounded(px(5.))
                     .border_1()
-                    .border_color(if destructive {
-                        Color::Error.text(cx)
+                    .border_color(if warn {
+                        Color::Warning.text(cx)
                     } else {
                         colors.border
                     })
@@ -3425,13 +3480,13 @@ impl ChatView {
                             .gap(px(6.))
                             .child(
                                 div().pt(px(2.)).child(
-                                    Icon::new(if destructive {
+                                    Icon::new(if warn {
                                         IconName::Warning
                                     } else {
                                         IconName::Info
                                     })
                                     .size(IconSize::XSmall)
-                                    .color(if destructive {
+                                    .color(if warn {
                                         Color::Error
                                     } else {
                                         Color::Muted
@@ -3465,12 +3520,27 @@ impl ChatView {
                             Button::new(("approval-allow", index), "Allow once")
                                 .style(ButtonStyle::Filled)
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.answer_approval(index, true, cx)
+                                    this.answer_approval(index, ApprovalDecision::AllowOnce, cx)
                                 })),
                         )
+                        // Only effects whose reach is known and contained
+                        // offer this; see `EffectKind::bulk_allowed`.
+                        .when(kind.bulk_allowed(), |this| {
+                            this.child(
+                                Button::new(
+                                    ("approval-always", index),
+                                    format!("Always allow {}", kind.noun()),
+                                )
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.answer_approval(index, ApprovalDecision::AlwaysAllow, cx)
+                                })),
+                            )
+                        })
                         .child(
                             Button::new(("approval-deny", index), "Deny").on_click(cx.listener(
-                                move |this, _, _, cx| this.answer_approval(index, false, cx),
+                                move |this, _, _, cx| {
+                                    this.answer_approval(index, ApprovalDecision::Deny, cx)
+                                },
                             )),
                         )
                         .into_any_element(),
@@ -4014,6 +4084,43 @@ impl ChatView {
             .when_some(self.activity(), |this, activity| {
                 this.child(Spinner::new().size(IconSize::XSmall).color(Color::Accent))
                     .child(LoadingLabel::new(activity).size(LabelSize::Small))
+            })
+            // What this session stopped asking about, and the one click that
+            // starts asking again.
+            .when(!self.allowed_effects.is_empty(), |this| {
+                let names = self
+                    .allowed_effects
+                    .iter()
+                    .map(|kind| kind.noun())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                this.child(div().flex_1()).child(
+                    h_flex()
+                        .gap(px(4.))
+                        .id("allowed-effects")
+                        .cursor_pointer()
+                        .rounded(px(4.))
+                        .px(px(4.))
+                        .hover(|style| style.bg(cx.theme().colors.ghost_element_hover))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.allowed_effects.clear();
+                            this.push_notice(
+                                Tone::Info,
+                                "Approvals are asked for again.".to_string(),
+                            );
+                            cx.notify();
+                        }))
+                        .child(
+                            Label::new(format!("allowing {names}"))
+                                .size(LabelSize::XSmall)
+                                .color(Color::Placeholder),
+                        )
+                        .child(
+                            Label::new("· ask again")
+                                .size(LabelSize::XSmall)
+                                .color(Color::Accent),
+                        ),
+                )
             })
             .when(self.running, |this| {
                 this.child(div().flex_1()).child(
