@@ -274,6 +274,42 @@ enum ToolStatus {
     Failed,
 }
 
+/// Who wrote a message, for the plain-text transcript.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MessageAuthor {
+    User,
+    Agent,
+}
+
+impl MessageAuthor {
+    fn heading(self) -> &'static str {
+        match self {
+            Self::User => "You",
+            Self::Agent => "octet",
+        }
+    }
+}
+
+/// The conversation as plain text: one heading and one body per message,
+/// blank line between messages. Empty messages are skipped, so a session with
+/// only tool calls produces an empty string rather than a run of headings.
+fn join_transcript(messages: impl Iterator<Item = (MessageAuthor, String)>) -> String {
+    let mut out = String::new();
+    for (author, text) in messages {
+        let text = text.trim_end();
+        if text.trim().is_empty() {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push_str("\n\n");
+        }
+        out.push_str(author.heading());
+        out.push_str(":\n");
+        out.push_str(text);
+    }
+    out
+}
+
 /// What the user chose on an approval card.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ApprovalDecision {
@@ -3562,6 +3598,13 @@ impl ChatView {
             Row::User { at, .. } | Row::Assistant { at, .. } => *at,
             _ => None,
         };
+        // What the hover toolbar copies. Thinking, tool calls and their output
+        // are not part of the message itself.
+        let copy_text = match row {
+            Row::User { text, .. } => Some(text.to_string()),
+            Row::Assistant { text, .. } => Some(text.clone()),
+            _ => None,
+        };
         let fork_tooltip = if matches!(row, Row::User { .. }) {
             "Fork from this message"
         } else {
@@ -3581,28 +3624,69 @@ impl ChatView {
                     .w_full()
                     .when(!wide, |this| this.max_w(px(CONTENT_MAX_WIDTH)))
                     .child(content)
-                    .when_some(sent_at, |this, at| {
+                    .when(sent_at.is_some() || copy_text.is_some(), |this| {
                         // A small pill on the row's top edge, like a chat app's
-                        // hover toolbar; the full date is in its tooltip.
+                        // hover toolbar: when it was sent, then copy. The full
+                        // date is in its tooltip.
                         this.child(
-                            div()
-                                .id(("time", index))
+                            h_flex()
+                                .id(("row-tools", index))
                                 .absolute()
                                 .top(px(-9.))
                                 .right(px(8.))
-                                .px(px(6.))
+                                .h(px(20.))
                                 .rounded(px(5.))
                                 .border_1()
                                 .border_color(colors.border_variant)
                                 .bg(colors.editor_background)
                                 .opacity(0.)
                                 .group_hover(ROW_GROUP, |style| style.opacity(1.))
-                                .tooltip(Tooltip::text(format_time(at, true)))
-                                .child(
-                                    Label::new(format_time(at, false))
-                                        .size(LabelSize::XSmall)
-                                        .color(Color::Muted),
-                                ),
+                                .when_some(sent_at, |this, at| {
+                                    this.child(
+                                        div()
+                                            .id(("sent-at", index))
+                                            .h_full()
+                                            .px(px(6.))
+                                            .tooltip(Tooltip::text(format_time(at, true)))
+                                            .child(
+                                                Label::new(format_time(at, false))
+                                                    .size(LabelSize::XSmall)
+                                                    .color(Color::Muted),
+                                            ),
+                                    )
+                                })
+                                .when_some(copy_text, |this, text| {
+                                    this.child(
+                                        div()
+                                            .h_full()
+                                            .pl(px(2.))
+                                            .border_l_1()
+                                            .border_color(colors.border_variant)
+                                            .child(
+                                                IconButton::new(
+                                                    ("copy-message", index),
+                                                    IconName::Copy,
+                                                )
+                                                .size(ButtonSize::Compact)
+                                                .icon_size(IconSize::XSmall)
+                                                .tooltip(Tooltip::text("Copy this message"))
+                                                .on_click(cx.listener(
+                                                    move |this, _, _, cx| {
+                                                        cx.write_to_clipboard(
+                                                            gpui::ClipboardItem::new_string(
+                                                                text.clone(),
+                                                            ),
+                                                        );
+                                                        this.push_notice(
+                                                            Tone::Info,
+                                                            "Copied the message.".to_string(),
+                                                        );
+                                                        cx.notify();
+                                                    },
+                                                )),
+                                            ),
+                                    )
+                                }),
                         )
                     })
                     .when(forkable, |this| {
@@ -4071,6 +4155,18 @@ impl ChatView {
                 )
             })
             .into_any_element()
+    }
+
+    /// The whole conversation as text, for "copy this session": every user
+    /// message and every answer, in order, with the thinking and tool output
+    /// left out - the same scope the per-message copy button has.
+    pub fn transcript_text(&self) -> String {
+        let messages = self.rows.iter().filter_map(|row| match row {
+            Row::User { text, .. } => Some((MessageAuthor::User, text.to_string())),
+            Row::Assistant { text, .. } => Some((MessageAuthor::Agent, text.clone())),
+            _ => None,
+        });
+        join_transcript(messages)
     }
 
     /// Whether the transcript and composer use the whole width.
@@ -5191,5 +5287,50 @@ mod tests {
             tool_detail(&json!({ "path": "src/main.rs" })),
             "src/main.rs"
         );
+    }
+}
+
+#[cfg(test)]
+mod transcript_tests {
+    use super::{MessageAuthor, join_transcript};
+
+    fn text(pairs: &[(MessageAuthor, &str)]) -> String {
+        join_transcript(pairs.iter().map(|(author, body)| (*author, body.to_string())))
+    }
+
+    #[test]
+    fn each_message_gets_a_heading_and_a_blank_line_between() {
+        let out = text(&[
+            (MessageAuthor::User, "hello"),
+            (MessageAuthor::Agent, "hi there"),
+        ]);
+        assert_eq!(out, "You:\nhello\n\noctet:\nhi there");
+    }
+
+    #[test]
+    fn empty_messages_are_skipped() {
+        // A turn that produced only tool calls has no text; it must not leave
+        // a bare heading behind.
+        let out = text(&[
+            (MessageAuthor::User, "run it"),
+            (MessageAuthor::Agent, "   \n "),
+            (MessageAuthor::Agent, "done"),
+        ]);
+        assert_eq!(out, "You:\nrun it\n\noctet:\ndone");
+    }
+
+    #[test]
+    fn a_session_with_no_text_is_empty() {
+        assert_eq!(text(&[]), "");
+        assert_eq!(text(&[(MessageAuthor::Agent, "")]), "");
+    }
+
+    #[test]
+    fn trailing_whitespace_is_trimmed_but_inner_layout_is_kept() {
+        let out = text(&[(
+            MessageAuthor::Agent,
+            "line one\n\n  indented\n\n\n",
+        )]);
+        assert_eq!(out, "octet:\nline one\n\n  indented");
     }
 }

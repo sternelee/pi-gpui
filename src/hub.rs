@@ -3061,10 +3061,36 @@ impl HubView {
                 .h_full()
                 .pr(px(8.))
                 .pl(px(4.))
+                .gap(px(2.))
                 .flex()
                 .items_center()
                 .border_b_1()
                 .border_color(cx.theme().colors.border_variant)
+                .child(
+                    IconButton::new("copy-session", IconName::Copy)
+                        .size(ButtonSize::Compact)
+                        .icon_size(IconSize::Small)
+                        .tooltip(Tooltip::text("Copy this session"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let Some(chat) = this.active_chat.clone() else {
+                                return;
+                            };
+                            let text = chat.read(cx).transcript_text();
+                            if text.trim().is_empty() {
+                                this.notice = Some((
+                                    "This session has nothing to copy yet.".to_string(),
+                                    Color::Muted,
+                                ));
+                            } else {
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                                this.notice = Some((
+                                    "Copied the session.".to_string(),
+                                    Color::Default,
+                                ));
+                            }
+                            cx.notify();
+                        })),
+                )
                 .child(
                     IconButton::new("toggle-wide", IconName::Wide)
                         .size(ButtonSize::Compact)
