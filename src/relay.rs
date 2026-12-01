@@ -11,6 +11,7 @@
 //! from another device while it has no authentication.
 
 pub mod pairing;
+pub mod sessions;
 
 use std::io;
 use std::path::PathBuf;
@@ -20,10 +21,15 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 use pairing::Pairing;
+use sessions::Registry;
 
 /// The largest request head this will read. A request here is a method, a
 /// path and a few headers - anything larger is not a request from our phone.
 const MAX_HEAD: usize = 8 * 1024;
+
+/// The largest body this will read. A prompt is a sentence; anything near a
+/// megabyte is not one, and reading it would be doing the sender a favour.
+const MAX_BODY: usize = 256 * 1024;
 
 /// Most entries one response carries. A phone that asks for more pages; this
 /// keeps a single response from holding a long session's whole history.
@@ -33,7 +39,11 @@ const MAX_ENTRIES: usize = 500;
 /// the desktop can issue codes and count paired devices.
 ///
 /// `port` of 0 asks the OS for a free one.
-pub async fn serve_with(port: u16, pairing: Arc<Pairing>) -> io::Result<u16> {
+pub async fn serve_with(
+    port: u16,
+    pairing: Arc<Pairing>,
+    registry: Registry,
+) -> io::Result<u16> {
     let listener = TcpListener::bind(("127.0.0.1", port)).await?;
     let bound = listener.local_addr()?.port();
     tokio::spawn(async move {
@@ -41,10 +51,11 @@ pub async fn serve_with(port: u16, pairing: Arc<Pairing>) -> io::Result<u16> {
             match listener.accept().await {
                 Ok((stream, _)) => {
                     let pairing = Arc::clone(&pairing);
+                    let registry = registry.clone();
                     tokio::spawn(async move {
                         // A phone that hangs up mid-request is ordinary, not an
                         // error worth reporting: the next one reconnects.
-                        let _ = handle(stream, &pairing).await;
+                        let _ = handle(stream, &pairing, &registry).await;
                     });
                 }
                 Err(error) => {
@@ -61,12 +72,12 @@ pub async fn serve_with(port: u16, pairing: Arc<Pairing>) -> io::Result<u16> {
 
 /// One request, one response, then close. A phone reconnects for the next
 /// request; keeping sockets open buys nothing until `stream` lands.
-async fn handle(mut stream: TcpStream, pairing: &Pairing) -> io::Result<()> {
-    let head = read_head(&mut stream).await?;
-    let Some(head) = head else {
+async fn handle(mut stream: TcpStream, pairing: &Pairing, registry: &Registry) -> io::Result<()> {
+    let request = read_request(&mut stream).await?;
+    let Some(request) = request else {
         return Ok(());
     };
-    match route(&head, pairing) {
+    match route(&request, pairing, registry) {
         Reply::Once(response) => {
             stream.write_all(&response).await?;
             stream.flush().await
@@ -176,43 +187,98 @@ fn read_entries(id: &str, after: Option<&str>) -> (Vec<String>, Option<String>) 
     (entries, cursor)
 }
 
-/// Reads until the blank line that ends the request head, or until the peer
-/// stops. Returns `None` for an empty request (a probe that opened and left).
-async fn read_head(stream: &mut TcpStream) -> io::Result<Option<String>> {
+/// A parsed request: what routing needs, plus the body when there is one.
+struct Request {
+    method: String,
+    path: String,
+    query: Option<String>,
+    headers: Vec<String>,
+    body: String,
+}
+
+/// Reads one request - head, then `Content-Length` bytes of body - and returns
+/// `None` for a connection that opened and left without one.
+async fn read_request(stream: &mut TcpStream) -> io::Result<Option<Request>> {
     let mut buffer = Vec::with_capacity(1024);
     let mut chunk = [0u8; 1024];
-    loop {
+    // Read until the blank line that ends the head.
+    let head_end = loop {
+        if let Some(at) = find_head_end(&buffer) {
+            break at;
+        }
         let read = stream.read(&mut chunk).await?;
         if read == 0 {
             return Ok(None);
         }
         buffer.extend_from_slice(&chunk[..read]);
-        if buffer.windows(4).any(|window| window == b"\r\n\r\n") {
-            break;
-        }
         if buffer.len() > MAX_HEAD {
-            // Not a request this server will ever understand.
             return Ok(None);
         }
-    }
-    Ok(Some(String::from_utf8_lossy(&buffer).into_owned()))
-}
-
-/// The whole routing table: a method, a path, and what it answers.
-fn route(head: &str, pairing: &Pairing) -> Reply {
+    };
+    let head = String::from_utf8_lossy(&buffer[..head_end]).into_owned();
     let mut lines = head.lines();
     let Some(request_line) = lines.next() else {
-        return Reply::Once(response(400, "bad request", "text/plain", "bad request\n"));
+        return Ok(None);
     };
     let mut parts = request_line.split_whitespace();
     let (Some(method), Some(target)) = (parts.next(), parts.next()) else {
-        return Reply::Once(response(400, "bad request", "text/plain", "bad request\n"));
+        return Ok(None);
     };
-    // A query string is part of the target; the path is what routes.
     let (path, query) = match target.split_once('?') {
-        Some((path, query)) => (path, Some(query)),
-        None => (target, None),
+        Some((path, query)) => (path.to_string(), Some(query.to_string())),
+        None => (target.to_string(), None),
     };
+    let headers: Vec<String> = lines.map(str::to_string).collect();
+
+    // A body is as long as `Content-Length` says. Anything else - chunked
+    // encoding, a body without a length - is refused by not reading it, which
+    // closes the connection with an empty body.
+    let length = headers
+        .iter()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.trim()
+                .eq_ignore_ascii_case("content-length")
+                .then(|| value.trim().parse::<usize>().ok())?
+        })
+        .unwrap_or(0);
+    if length > MAX_BODY {
+        return Ok(None);
+    }
+    let mut body = buffer[head_end..].to_vec();
+    while body.len() < length {
+        let read = stream.read(&mut chunk).await?;
+        if read == 0 {
+            break;
+        }
+        body.extend_from_slice(&chunk[..read]);
+    }
+    body.truncate(length);
+
+    Ok(Some(Request {
+        method: method.to_string(),
+        path,
+        query,
+        headers,
+        body: String::from_utf8_lossy(&body).into_owned(),
+    }))
+}
+
+/// Where the head ends: the first blank line, whatever the line endings.
+fn find_head_end(buffer: &[u8]) -> Option<usize> {
+    buffer.windows(2).position(|window| window == b"\n\n").map(|at| at + 2).or_else(|| {
+        buffer
+            .windows(4)
+            .position(|window| window == b"\r\n\r\n")
+            .map(|at| at + 4)
+    })
+}
+
+/// The whole routing table: a method, a path, and what it answers.
+fn route(request: &Request, pairing: &Pairing, registry: &Registry) -> Reply {
+    let method = request.method.as_str();
+    let path = request.path.as_str();
+    let query = request.query.as_deref();
     // `/pair` is the one route a caller reaches without a token: it is how a
     // caller gets one. Every other route needs a token, so this check comes
     // before routing and the routes themselves never see an unauthenticated
@@ -231,8 +297,14 @@ fn route(head: &str, pairing: &Pairing) -> Reply {
             Err(_) => Reply::Once(response(403, "forbidden", "text/plain", "pairing failed\n")),
         };
     }
-    if !authorised(lines, pairing) {
+    if !authorised(request.headers.iter().map(String::as_str), pairing) {
         return Reply::Once(response(401, "unauthorized", "text/plain", "pairing required\n"));
+    }
+    if path == "/prompt" {
+        if method != "POST" {
+            return Reply::Once(response(405, "method not allowed", "text/plain", "use POST\n"));
+        }
+        return Reply::Once(post_prompt(request, registry));
     }
     if method != "GET" {
         return Reply::Once(response(405, "method not allowed", "text/plain", "only GET\n"));
@@ -262,6 +334,43 @@ fn route(head: &str, pairing: &Pairing) -> Reply {
         }
     }
     Reply::Once(response(404, "not found", "text/plain", "not found\n"))
+}
+
+/// Hands a prompt to a session the desktop has open.
+///
+/// The body is `{"id":"<session>","text":"<prompt>"}`. The session must be
+/// registered: a phone cannot start a session because starting one needs the
+/// workspace, the model choice and the pending editor state that only the
+/// desktop has.
+fn post_prompt(request: &Request, registry: &Registry) -> Vec<u8> {
+    let Ok(body) = serde_json::from_str::<serde_json::Value>(&request.body) else {
+        return response(400, "bad request", "text/plain", "body must be JSON\n");
+    };
+    let (Some(id), Some(text)) = (
+        body.get("id").and_then(|value| value.as_str()),
+        body.get("text").and_then(|value| value.as_str()),
+    ) else {
+        return response(400, "bad request", "text/plain", "id and text required\n");
+    };
+    if text.trim().is_empty() {
+        return response(400, "bad request", "text/plain", "text is empty\n");
+    }
+    let Some(handle) = registry.handle(id) else {
+        // Not open here: a phone may see a session in the store that the
+        // desktop has since closed, and it must not silently vanish.
+        return response(409, "conflict", "text/plain", "session is not open\n");
+    };
+    // A running turn takes the text as steering, which is what the desktop's
+    // own composer does: the phone is a second composer, not a second agent.
+    match handle.prompt(text) {
+        Ok(()) => json(202, r#"{"accepted":true}"#.to_string()),
+        Err(error) => response(
+            409,
+            "conflict",
+            "text/plain",
+            &format!("session refused the prompt: {error}\n"),
+        ),
+    }
 }
 
 /// Whether the request carries a token this desktop handed out.
@@ -425,12 +534,38 @@ mod tests {
     use super::pairing::Pairing;
     use super::Reply;
 
+    /// The request a raw head describes, with an empty body.
+    fn parse(head: &str) -> super::Request {
+        let (head, body) = match head.split_once("\r\n\r\n") {
+            Some((head, body)) => (head, body),
+            None => (head, ""),
+        };
+        let mut lines = head.lines();
+        let request_line = lines.next().unwrap_or("");
+        let mut parts = request_line.split_whitespace();
+        let method = parts.next().unwrap_or("").to_string();
+        let target = parts.next().unwrap_or("");
+        let (path, query) = match target.split_once('?') {
+            Some((path, query)) => (path.to_string(), Some(query.to_string())),
+            None => (target.to_string(), None),
+        };
+        super::Request {
+            method,
+            path,
+            query,
+            headers: lines.map(str::to_string).collect(),
+            body: body.to_string(),
+        }
+    }
+
     fn body_of(head: &str) -> (u16, String) {
         body_with(head, &Pairing::new())
     }
 
     fn body_with(head: &str, pairing: &Pairing) -> (u16, String) {
-        let response = match route(head, pairing) {
+        let request = parse(head);
+        let registry = super::sessions::Registry::new();
+        let response = match route(&request, pairing, &registry) {
             Reply::Once(response) => response,
             // No test asks for a stream through this helper; a stream is
             // tested against the real socket instead.
@@ -515,6 +650,64 @@ mod tests {
         // And the real code is spent by that failure.
         let retry = format!("POST /pair?code={code} HTTP/1.1\r\n\r\n");
         assert_eq!(body_with(&retry, &pairing).0, 403);
+    }
+
+    fn post(path: &str, token: &str, body: &str) -> String {
+        format!(
+            "POST {path} HTTP/1.1\r\nAuthorization: Bearer {token}\r\n\
+             Content-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    #[test]
+    fn a_prompt_for_a_session_that_is_not_open_is_a_conflict() {
+        // The store holds every session ever; the registry holds only what the
+        // desktop has open. A phone must be told the difference rather than
+        // getting a silent 202 for a prompt nobody will read.
+        let (pairing, token) = paired();
+        let request = parse(&post(
+            "/prompt",
+            &token,
+            r#"{"id":"1796000000000-gui","text":"hello"}"#,
+        ));
+        let registry = super::sessions::Registry::new();
+        match super::route(&request, &pairing, &registry) {
+            Reply::Once(response) => {
+                let text = String::from_utf8_lossy(&response);
+                assert!(text.starts_with("HTTP/1.1 409"), "{text}");
+            }
+            _ => panic!("prompt must answer at once"),
+        }
+    }
+
+    #[test]
+    fn a_prompt_needs_both_an_id_and_text() {
+        let (pairing, token) = paired();
+        let registry = super::sessions::Registry::new();
+        for body in [r#"{}"#, r#"{"id":"x"}"#, r#"{"text":"y"}"#, "not json"] {
+            let request = parse(&post("/prompt", &token, body));
+            match super::route(&request, &pairing, &registry) {
+                Reply::Once(response) => {
+                    let text = String::from_utf8_lossy(&response);
+                    assert!(text.starts_with("HTTP/1.1 400"), "{body} gave {text}");
+                }
+                _ => panic!("prompt must answer at once"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_prompt_is_a_post() {
+        let (pairing, token) = paired();
+        let request = parse(&get("/prompt", &token));
+        let registry = super::sessions::Registry::new();
+        match super::route(&request, &pairing, &registry) {
+            Reply::Once(response) => {
+                assert!(String::from_utf8_lossy(&response).starts_with("HTTP/1.1 405"));
+            }
+            _ => panic!("prompt must answer at once"),
+        }
     }
 
     #[test]

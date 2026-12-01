@@ -1122,7 +1122,16 @@ impl ChatView {
                 system: OCTET_SYSTEM.to_string(),
                 model,
             });
-        self.connection = Connection::Octet(handle);
+        self.connection = Connection::Octet(handle.clone());
+        // The relay answers a phone's prompt through this same handle, so it
+        // must find the session by the id its file is stored under.
+        if let Some(id) = self
+            .session_file
+            .as_deref()
+            .and_then(crate::relay::sessions::id_of)
+        {
+            crate::relay::sessions::shared().register(id, handle);
+        }
         self._events_task = cx.spawn(async move |this, cx| {
             let mut bridge = crate::octet::bridge::Bridge::default();
             while let Some(event) = events.next().await {

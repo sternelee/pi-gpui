@@ -76,7 +76,15 @@ fn main() {
                 .join(".pi-gpui")
                 .join("relay-tokens");
             pairing.persist_to(store);
-            match relay::serve_with(port, std::sync::Arc::clone(&pairing)).await {
+            // The same registry the views write to, so a session opened in the
+            // GUI is the one a phone can prompt.
+            match relay::serve_with(
+                port,
+                std::sync::Arc::clone(&pairing),
+                relay::sessions::shared().clone(),
+            )
+            .await
+            {
                 Ok(bound) => {
                     eprintln!("pi-gpui: relay on http://127.0.0.1:{bound}");
                     if pairing.paired() > 0 {
@@ -158,6 +166,42 @@ fn main() {
     }
     if let Some(link) = &initial_link {
         url_sender.unbounded_send(vec![link.clone()]).ok();
+    }
+    // A relay the GUI can serve. Off unless asked for, because it opens a
+    // socket: `PI_GPUI_RELAY=<port>` starts one on the same registry the views
+    // register into, so a phone prompts the session the desktop has open.
+    if let Some(port) = std::env::var("PI_GPUI_RELAY")
+        .ok()
+        .and_then(|value| value.parse::<u16>().ok())
+    {
+        let pairing = std::sync::Arc::new(relay::pairing::Pairing::new());
+        let store = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_default()
+            .join(".pi-gpui")
+            .join("relay-tokens");
+        pairing.persist_to(store);
+        // A thread of its own: gpui owns the main thread's event loop, and the
+        // relay must not block a frame.
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Runtime::new().expect("relay runtime");
+            runtime.block_on(async {
+                match relay::serve_with(
+                    port,
+                    std::sync::Arc::clone(&pairing),
+                    relay::sessions::shared().clone(),
+                )
+                .await
+                {
+                    Ok(bound) => {
+                        eprintln!("pi-gpui: relay on http://127.0.0.1:{bound}");
+                        println!("PAIRING CODE: {}", pairing.issue_code());
+                    }
+                    Err(error) => eprintln!("pi-gpui: relay failed to bind {port}: {error}"),
+                }
+                std::future::pending::<()>().await;
+            });
+        });
     }
     let app = gpui_platform::application().with_assets(Assets);
     app.on_open_urls(move |urls| {
