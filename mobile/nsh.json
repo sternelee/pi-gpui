@@ -1,0 +1,11 @@
+{
+  "name": "Pi GPUI",
+  "id": "dev.pi-gpui.mobile",
+  "version": "0.1.0",
+  "build": 1,
+  "rust": ".",
+  "root": "App",
+  "capabilities": {
+    "network": { "hosts": ["*"] }
+  }
+}
