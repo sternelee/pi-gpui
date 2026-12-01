@@ -67,8 +67,25 @@ fn main() {
             .unwrap_or(7331);
         let runtime = tokio::runtime::Runtime::new().expect("relay runtime");
         runtime.block_on(async {
-            match relay::serve(port).await {
-                Ok(bound) => eprintln!("pi-gpui: relay on http://127.0.0.1:{bound}"),
+            let pairing = std::sync::Arc::new(relay::pairing::Pairing::new());
+            // Paired devices survive a restart; the file holds digests, not
+            // tokens, so a copy of it is not a copy of the credentials.
+            let store = std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .unwrap_or_default()
+                .join(".pi-gpui")
+                .join("relay-tokens");
+            pairing.persist_to(store);
+            match relay::serve_with(port, std::sync::Arc::clone(&pairing)).await {
+                Ok(bound) => {
+                    eprintln!("pi-gpui: relay on http://127.0.0.1:{bound}");
+                    if pairing.paired() > 0 {
+                        eprintln!("pi-gpui: {} paired device(s)", pairing.paired());
+                    }
+                    // The code goes to stdout, so the desktop can show it
+                    // without parsing logs.
+                    println!("PAIRING CODE: {}", pairing.issue_code());
+                }
                 Err(error) => {
                     eprintln!("pi-gpui: relay failed to bind {port}: {error}");
                     std::process::exit(1);

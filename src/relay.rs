@@ -10,11 +10,16 @@
 //! enough to prove the entry format survives the hop, and it cannot be reached
 //! from another device while it has no authentication.
 
+pub mod pairing;
+
 use std::io;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+
+use pairing::Pairing;
 
 /// The largest request head this will read. A request here is a method, a
 /// path and a few headers - anything larger is not a request from our phone.
@@ -24,20 +29,22 @@ const MAX_HEAD: usize = 8 * 1024;
 /// keeps a single response from holding a long session's whole history.
 const MAX_ENTRIES: usize = 500;
 
-/// Starts the listener and returns the port it bound, so a caller can log it.
+/// Starts the listener with a pairing state the caller keeps a handle to, so
+/// the desktop can issue codes and count paired devices.
 ///
 /// `port` of 0 asks the OS for a free one.
-pub async fn serve(port: u16) -> io::Result<u16> {
+pub async fn serve_with(port: u16, pairing: Arc<Pairing>) -> io::Result<u16> {
     let listener = TcpListener::bind(("127.0.0.1", port)).await?;
     let bound = listener.local_addr()?.port();
     tokio::spawn(async move {
         loop {
             match listener.accept().await {
                 Ok((stream, _)) => {
+                    let pairing = Arc::clone(&pairing);
                     tokio::spawn(async move {
                         // A phone that hangs up mid-request is ordinary, not an
                         // error worth reporting: the next one reconnects.
-                        let _ = handle(stream).await;
+                        let _ = handle(stream, &pairing).await;
                     });
                 }
                 Err(error) => {
@@ -54,12 +61,12 @@ pub async fn serve(port: u16) -> io::Result<u16> {
 
 /// One request, one response, then close. A phone reconnects for the next
 /// request; keeping sockets open buys nothing until `stream` lands.
-async fn handle(mut stream: TcpStream) -> io::Result<()> {
+async fn handle(mut stream: TcpStream, pairing: &Pairing) -> io::Result<()> {
     let head = read_head(&mut stream).await?;
     let Some(head) = head else {
         return Ok(());
     };
-    let response = route(&head);
+    let response = route(&head, pairing);
     stream.write_all(&response).await?;
     stream.flush().await
 }
@@ -87,7 +94,7 @@ async fn read_head(stream: &mut TcpStream) -> io::Result<Option<String>> {
 }
 
 /// The whole routing table: a method, a path, and what it answers.
-fn route(head: &str) -> Vec<u8> {
+fn route(head: &str, pairing: &Pairing) -> Vec<u8> {
     let mut lines = head.lines();
     let Some(request_line) = lines.next() else {
         return response(400, "bad request", "text/plain", "bad request\n");
@@ -101,6 +108,27 @@ fn route(head: &str) -> Vec<u8> {
         Some((path, query)) => (path, Some(query)),
         None => (target, None),
     };
+    // `/pair` is the one route a caller reaches without a token: it is how a
+    // caller gets one. Every other route needs a token, so this check comes
+    // before routing and the routes themselves never see an unauthenticated
+    // request.
+    if path == "/pair" {
+        if method != "POST" {
+            return response(405, "method not allowed", "text/plain", "use POST\n");
+        }
+        let Some(code) = query.and_then(|query| param(query, "code")) else {
+            return response(400, "bad request", "text/plain", "code required\n");
+        };
+        return match pairing.redeem(&code) {
+            Ok(token) => json(200, format!(r#"{{"token":{}}}"#, quote(&token))),
+            // Wrong and expired are the same answer: a caller learns only
+            // that it did not work.
+            Err(_) => response(403, "forbidden", "text/plain", "pairing failed\n"),
+        };
+    }
+    if !authorised(lines, pairing) {
+        return response(401, "unauthorized", "text/plain", "pairing required\n");
+    }
     if method != "GET" {
         return response(405, "method not allowed", "text/plain", "only GET\n");
     }
@@ -121,6 +149,29 @@ fn route(head: &str) -> Vec<u8> {
         }
     }
     response(404, "not found", "text/plain", "not found\n")
+}
+
+/// Whether the request carries a token this desktop handed out.
+///
+/// Only the `Authorization` header is consulted: a token in a query string
+/// would end up in proxy logs and shell history.
+fn authorised<'a>(headers: impl Iterator<Item = &'a str>, pairing: &Pairing) -> bool {
+    let mut headers = headers;
+    headers.find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        name.trim()
+            .eq_ignore_ascii_case("authorization")
+            .then(|| value.trim().to_string())
+    })
+    .map(|value| {
+        // `Bearer <token>`, case-insensitive on the scheme.
+        let token = value
+            .strip_prefix("Bearer ")
+            .or_else(|| value.strip_prefix("bearer "))
+            .unwrap_or(&value);
+        pairing.authorises(token)
+    })
+    .unwrap_or(false)
 }
 
 /// `key=value` out of a query string, decoded just enough for a session id
@@ -272,8 +323,14 @@ fn quote(text: &str) -> String {
 mod tests {
     use super::{find_session, param, quote, route};
 
+    use super::pairing::Pairing;
+
     fn body_of(head: &str) -> (u16, String) {
-        let response = route(head);
+        body_with(head, &Pairing::new())
+    }
+
+    fn body_with(head: &str, pairing: &Pairing) -> (u16, String) {
+        let response = route(head, pairing);
         let text = String::from_utf8_lossy(&response).into_owned();
         let status = text
             .split_whitespace()
@@ -284,19 +341,96 @@ mod tests {
         (status, body)
     }
 
+    /// A pairing with one token already handed out, and a request that
+    /// carries it.
+    fn paired() -> (Pairing, String) {
+        let pairing = Pairing::new();
+        let token = pairing
+            .redeem(&pairing.issue_code())
+            .expect("pairing works");
+        (pairing, token)
+    }
+
+    fn get(path: &str, token: &str) -> String {
+        format!("GET {path} HTTP/1.1\r\nAuthorization: Bearer {token}\r\n\r\n")
+    }
+
+    #[test]
+    fn a_request_without_a_token_is_refused() {
+        // Every route but /pair needs one, including the ones that would
+        // otherwise be harmless.
+        assert_eq!(body_of("GET /sessions HTTP/1.1\r\n\r\n").0, 401);
+        assert_eq!(body_of("GET /sessions/1/entries HTTP/1.1\r\n\r\n").0, 401);
+        assert_eq!(
+            body_of("GET /sessions HTTP/1.1\r\nAuthorization: Bearer nope\r\n\r\n").0,
+            401
+        );
+    }
+
+    #[test]
+    fn a_token_from_pairing_is_accepted() {
+        let (pairing, token) = paired();
+        assert_eq!(body_with(&get("/sessions", &token), &pairing).0, 200);
+    }
+
+    #[test]
+    fn the_scheme_is_case_insensitive_but_the_token_is_not() {
+        let (pairing, token) = paired();
+        let lower = format!("GET /sessions HTTP/1.1\r\nauthorization: bearer {token}\r\n\r\n");
+        assert_eq!(body_with(&lower, &pairing).0, 200);
+        let upper_token = token.to_uppercase();
+        if upper_token != token {
+            assert_eq!(body_with(&get("/sessions", &upper_token), &pairing).0, 401);
+        }
+    }
+
+    #[test]
+    fn pairing_is_a_post_with_a_code() {
+        let pairing = Pairing::new();
+        let code = pairing.issue_code();
+        // GET is not how a code is spent.
+        let wrong_method = format!("GET /pair?code={code} HTTP/1.1\r\n\r\n");
+        assert_eq!(body_with(&wrong_method, &pairing).0, 405);
+        // Missing code is a client error, and must not consume the code.
+        assert_eq!(body_with("POST /pair HTTP/1.1\r\n\r\n", &pairing).0, 400);
+        let ok = format!("POST /pair?code={code} HTTP/1.1\r\n\r\n");
+        let (status, body) = body_with(&ok, &pairing);
+        assert_eq!(status, 200);
+        assert!(body.contains("token"), "{body}");
+    }
+
+    #[test]
+    fn a_wrong_code_does_not_hand_out_a_token() {
+        let pairing = Pairing::new();
+        let code = pairing.issue_code();
+        assert_eq!(
+            body_with("POST /pair?code=000000 HTTP/1.1\r\n\r\n", &pairing).0,
+            403
+        );
+        // And the real code is spent by that failure.
+        let retry = format!("POST /pair?code={code} HTTP/1.1\r\n\r\n");
+        assert_eq!(body_with(&retry, &pairing).0, 403);
+    }
+
     #[test]
     fn only_get_is_answered() {
-        assert_eq!(body_of("POST /sessions HTTP/1.1\r\n\r\n").0, 405);
-        assert_eq!(body_of("DELETE /sessions/1/entries HTTP/1.1\r\n\r\n").0, 405);
+        let (pairing, token) = paired();
+        let post = format!("POST /sessions HTTP/1.1\r\nAuthorization: Bearer {token}\r\n\r\n");
+        assert_eq!(body_with(&post, &pairing).0, 405);
+        let delete = format!(
+            "DELETE /sessions/1/entries HTTP/1.1\r\nAuthorization: Bearer {token}\r\n\r\n"
+        );
+        assert_eq!(body_with(&delete, &pairing).0, 405);
         // The same path is fine as a GET.
-        assert_eq!(body_of("GET /sessions HTTP/1.1\r\n\r\n").0, 200);
+        assert_eq!(body_with(&get("/sessions", &token), &pairing).0, 200);
     }
 
     #[test]
     fn an_unknown_route_is_404() {
-        assert_eq!(body_of("GET /nope HTTP/1.1\r\n\r\n").0, 404);
-        assert_eq!(body_of("GET /sessions/1 HTTP/1.1\r\n\r\n").0, 404);
-        assert_eq!(body_of("GET /sessions/1/entries/extra HTTP/1.1\r\n\r\n").0, 404);
+        let (pairing, token) = paired();
+        for path in ["/nope", "/sessions/1", "/sessions/1/entries/extra"] {
+            assert_eq!(body_with(&get(path, &token), &pairing).0, 404, "{path}");
+        }
     }
 
     #[test]
