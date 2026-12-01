@@ -82,6 +82,7 @@ fn main() {
                 port,
                 std::sync::Arc::clone(&pairing),
                 relay::sessions::shared().clone(),
+                relay::approvals::shared().clone(),
             )
             .await
             {
@@ -190,6 +191,7 @@ fn main() {
                     port,
                     std::sync::Arc::clone(&pairing),
                     relay::sessions::shared().clone(),
+                    relay::approvals::shared().clone(),
                 )
                 .await
                 {

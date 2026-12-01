@@ -10,6 +10,7 @@
 //! enough to prove the entry format survives the hop, and it cannot be reached
 //! from another device while it has no authentication.
 
+pub mod approvals;
 pub mod pairing;
 pub mod sessions;
 
@@ -20,6 +21,7 @@ use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
+use approvals::Pending;
 use pairing::Pairing;
 use sessions::Registry;
 
@@ -43,6 +45,7 @@ pub async fn serve_with(
     port: u16,
     pairing: Arc<Pairing>,
     registry: Registry,
+    pending: Pending,
 ) -> io::Result<u16> {
     let listener = TcpListener::bind(("127.0.0.1", port)).await?;
     let bound = listener.local_addr()?.port();
@@ -52,10 +55,11 @@ pub async fn serve_with(
                 Ok((stream, _)) => {
                     let pairing = Arc::clone(&pairing);
                     let registry = registry.clone();
+                    let pending = pending.clone();
                     tokio::spawn(async move {
                         // A phone that hangs up mid-request is ordinary, not an
                         // error worth reporting: the next one reconnects.
-                        let _ = handle(stream, &pairing, &registry).await;
+                        let _ = handle(stream, &pairing, &registry, &pending).await;
                     });
                 }
                 Err(error) => {
@@ -72,12 +76,17 @@ pub async fn serve_with(
 
 /// One request, one response, then close. A phone reconnects for the next
 /// request; keeping sockets open buys nothing until `stream` lands.
-async fn handle(mut stream: TcpStream, pairing: &Pairing, registry: &Registry) -> io::Result<()> {
+async fn handle(
+    mut stream: TcpStream,
+    pairing: &Pairing,
+    registry: &Registry,
+    pending: &Pending,
+) -> io::Result<()> {
     let request = read_request(&mut stream).await?;
     let Some(request) = request else {
         return Ok(());
     };
-    match route(&request, pairing, registry) {
+    match route(&request, pairing, registry, pending) {
         Reply::Once(response) => {
             stream.write_all(&response).await?;
             stream.flush().await
@@ -275,7 +284,7 @@ fn find_head_end(buffer: &[u8]) -> Option<usize> {
 }
 
 /// The whole routing table: a method, a path, and what it answers.
-fn route(request: &Request, pairing: &Pairing, registry: &Registry) -> Reply {
+fn route(request: &Request, pairing: &Pairing, registry: &Registry, pending: &Pending) -> Reply {
     let method = request.method.as_str();
     let path = request.path.as_str();
     let query = request.query.as_deref();
@@ -305,6 +314,18 @@ fn route(request: &Request, pairing: &Pairing, registry: &Registry) -> Reply {
             return Reply::Once(response(405, "method not allowed", "text/plain", "use POST\n"));
         }
         return Reply::Once(post_prompt(request, registry));
+    }
+    if path == "/approvals" {
+        if method != "GET" {
+            return Reply::Once(response(405, "method not allowed", "text/plain", "use GET\n"));
+        }
+        return Reply::Once(json(200, approvals_json(pending)));
+    }
+    if path == "/approval" {
+        if method != "POST" {
+            return Reply::Once(response(405, "method not allowed", "text/plain", "use POST\n"));
+        }
+        return Reply::Once(post_approval(request, pending));
     }
     if method != "GET" {
         return Reply::Once(response(405, "method not allowed", "text/plain", "only GET\n"));
@@ -370,6 +391,59 @@ fn post_prompt(request: &Request, registry: &Registry) -> Vec<u8> {
             "text/plain",
             &format!("session refused the prompt: {error}\n"),
         ),
+    }
+}
+
+/// The cards a phone may answer right now.
+fn approvals_json(pending: &Pending) -> String {
+    let cards: Vec<String> = pending
+        .list()
+        .into_iter()
+        .map(|card| {
+            format!(
+                r#"{{"id":{},"prompt":{},"detail":{},"warn":{}}}"#,
+                quote(&card.id),
+                quote(&card.prompt),
+                card.detail
+                    .as_deref()
+                    .map(quote)
+                    .unwrap_or_else(|| "null".to_string()),
+                card.warn
+            )
+        })
+        .collect();
+    format!(r#"{{"approvals":[{}]}}"#, cards.join(","))
+}
+
+/// Answers a card, `{"id":…,"approved":…}`.
+///
+/// `202` when this call answered it, `409` when someone else already had. The
+/// difference matters to a phone: "you decided" is not the same as "the desktop
+/// answered while you were reading".
+fn post_approval(request: &Request, pending: &Pending) -> Vec<u8> {
+    let Ok(body) = serde_json::from_str::<serde_json::Value>(&request.body) else {
+        return response(400, "bad request", "text/plain", "body must be JSON\n");
+    };
+    let (Some(id), Some(approved)) = (
+        body.get("id").and_then(|value| value.as_str()),
+        body.get("approved").and_then(|value| value.as_bool()),
+    ) else {
+        return response(
+            400,
+            "bad request",
+            "text/plain",
+            "id and approved required\n",
+        );
+    };
+    match pending.answer(id, approved) {
+        Ok(true) => json(202, r#"{"answered":true}"#.to_string()),
+        Ok(false) => response(
+            409,
+            "conflict",
+            "text/plain",
+            "already answered or expired\n",
+        ),
+        Err(error) => response(400, "bad request", "text/plain", &format!("{error}\n")),
     }
 }
 
@@ -565,7 +639,8 @@ mod tests {
     fn body_with(head: &str, pairing: &Pairing) -> (u16, String) {
         let request = parse(head);
         let registry = super::sessions::Registry::new();
-        let response = match route(&request, pairing, &registry) {
+        let pending = super::approvals::Pending::new();
+        let response = match route(&request, pairing, &registry, &pending) {
             Reply::Once(response) => response,
             // No test asks for a stream through this helper; a stream is
             // tested against the real socket instead.
@@ -672,7 +747,7 @@ mod tests {
             r#"{"id":"1796000000000-gui","text":"hello"}"#,
         ));
         let registry = super::sessions::Registry::new();
-        match super::route(&request, &pairing, &registry) {
+        match super::route(&request, &pairing, &registry, &super::approvals::Pending::new()) {
             Reply::Once(response) => {
                 let text = String::from_utf8_lossy(&response);
                 assert!(text.starts_with("HTTP/1.1 409"), "{text}");
@@ -687,7 +762,7 @@ mod tests {
         let registry = super::sessions::Registry::new();
         for body in [r#"{}"#, r#"{"id":"x"}"#, r#"{"text":"y"}"#, "not json"] {
             let request = parse(&post("/prompt", &token, body));
-            match super::route(&request, &pairing, &registry) {
+            match super::route(&request, &pairing, &registry, &super::approvals::Pending::new()) {
                 Reply::Once(response) => {
                     let text = String::from_utf8_lossy(&response);
                     assert!(text.starts_with("HTTP/1.1 400"), "{body} gave {text}");
@@ -702,11 +777,63 @@ mod tests {
         let (pairing, token) = paired();
         let request = parse(&get("/prompt", &token));
         let registry = super::sessions::Registry::new();
-        match super::route(&request, &pairing, &registry) {
+        match super::route(&request, &pairing, &registry, &super::approvals::Pending::new()) {
             Reply::Once(response) => {
                 assert!(String::from_utf8_lossy(&response).starts_with("HTTP/1.1 405"));
             }
             _ => panic!("prompt must answer at once"),
+        }
+    }
+
+    #[test]
+    fn an_unknown_approval_is_a_conflict() {
+        // The card was answered on the desktop, or expired. Either way the
+        // phone learns nothing happened rather than that it succeeded.
+        let (pairing, token) = paired();
+        let pending = super::approvals::Pending::new();
+        let request = parse(&post(
+            "/approval",
+            &token,
+            r#"{"id":"tool-1","approved":true}"#,
+        ));
+        match super::route(&request, &pairing, &super::sessions::Registry::new(), &pending) {
+            Reply::Once(response) => {
+                assert!(String::from_utf8_lossy(&response).starts_with("HTTP/1.1 409"));
+            }
+            _ => panic!("approval must answer at once"),
+        }
+    }
+
+    #[test]
+    fn an_approval_needs_an_id_and_a_decision() {
+        let (pairing, token) = paired();
+        let pending = super::approvals::Pending::new();
+        for body in [r#"{}"#, r#"{"id":"x"}"#, r#"{"approved":true}"#, "nope"] {
+            let request = parse(&post("/approval", &token, body));
+            match super::route(&request, &pairing, &super::sessions::Registry::new(), &pending) {
+                Reply::Once(response) => {
+                    assert!(
+                        String::from_utf8_lossy(&response).starts_with("HTTP/1.1 400"),
+                        "{body}"
+                    );
+                }
+                _ => panic!("approval must answer at once"),
+            }
+        }
+    }
+
+    #[test]
+    fn the_approvals_list_is_empty_without_cards() {
+        let (pairing, token) = paired();
+        let pending = super::approvals::Pending::new();
+        let request = parse(&get("/approvals", &token));
+        match super::route(&request, &pairing, &super::sessions::Registry::new(), &pending) {
+            Reply::Once(response) => {
+                let text = String::from_utf8_lossy(&response);
+                assert!(text.starts_with("HTTP/1.1 200"));
+                assert!(text.contains(r#""approvals":[]"#), "{text}");
+            }
+            _ => panic!("approvals must answer at once"),
         }
     }
 

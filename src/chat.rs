@@ -2967,6 +2967,11 @@ impl ChatView {
             self.note_allowed(kind);
             return;
         }
+        // The relay shows the same card to a phone. Registering it here, in
+        // the one place a card appears, keeps the two surfaces from drifting:
+        // octet's one-shot means whichever answers first wins, and removing it
+        // on answer keeps a phone from answering after the fact.
+        crate::relay::approvals::shared().add(request.clone());
         let previous_len = self.rows.len();
         self.rows.push(Row::Approval {
             request,
@@ -2999,7 +3004,10 @@ impl ChatView {
             return;
         }
         let kind = request.kind();
+        let id = request.id.clone();
         request.respond(decision.allows());
+        // Answered here: a phone must not be offered it any more.
+        crate::relay::approvals::shared().remove(&id);
         *answered = Some(decision.allows());
         self.list_state.splice(index..index + 1, 1);
         if decision == ApprovalDecision::AlwaysAllow {

@@ -36,6 +36,17 @@ struct Message {
     text: String,
 }
 
+/// An approval the desktop is waiting on. Answering it here answers it there:
+/// octet's confirmation is a one-shot, so whichever screen is first wins.
+#[derive(Clone, PartialEq, Debug)]
+struct Approval {
+    id: String,
+    prompt: String,
+    detail: Option<String>,
+    /// Reaches outside the project, so the card says so.
+    warn: bool,
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Author {
     You,
@@ -52,6 +63,8 @@ struct State {
     /// The session being read, if any.
     open: Option<Session>,
     messages: Vec<Message>,
+    /// Cards the desktop is waiting on, as of the last sync.
+    approvals: Vec<Approval>,
     /// The composer's text.
     draft: String,
     /// What to show instead of content: a problem, or what we are waiting for.
@@ -184,6 +197,7 @@ fn session_list(
 /// Reads one session: its messages, and a composer to add to it.
 fn conversation(state: Signal<State>, open: Session) -> impl IntoElement {
     let messages = state.get().messages;
+    let approvals = state.get().approvals;
     let draft = state.get().draft.clone();
     let status = state.get().status;
     let back = {
@@ -213,6 +227,7 @@ fn conversation(state: Signal<State>, open: Session) -> impl IntoElement {
             spawn(async move {
                 let current = state.get();
                 let result = post_prompt(&current.url, &current.token, &id, &text).await;
+                let approvals = fetch_approvals(&current.url, &current.token).await;
                 // The answer arrives by reading the session again: the relay
                 // streams it, and a poll after sending shows the prompt at
                 // once, which is the feedback that matters.
@@ -221,6 +236,9 @@ fn conversation(state: Signal<State>, open: Session) -> impl IntoElement {
                     state.status = result.unwrap_or_default();
                     if let Ok(messages) = messages {
                         state.messages = messages;
+                    }
+                    if let Ok(approvals) = approvals {
+                        state.approvals = approvals;
                     }
                 });
             })
@@ -248,6 +266,9 @@ fn conversation(state: Signal<State>, open: Session) -> impl IntoElement {
                 )
                 .child(text(open.title.clone()).text_size(px(16.0)).flex_1()),
         )
+        .when(!approvals.is_empty(), |this| {
+            this.child(approval_strip(state, approvals))
+        })
         .child(
             scroll().flex_1().p_3().child(
                 view().flex_col().gap_2().children(messages.into_iter().map(|message| {
@@ -310,6 +331,133 @@ fn conversation(state: Signal<State>, open: Session) -> impl IntoElement {
                         ),
                 ),
         )
+}
+
+/// The cards the desktop is waiting on, above the conversation.
+///
+/// A card that reaches outside the project asks twice: the first press opens
+/// what it would do, the second allows it. A phone is the screen least likely
+/// to be read carefully, so the one card that can change the machine should
+/// not be one press away.
+fn approval_strip(state: Signal<State>, approvals: Vec<Approval>) -> impl IntoElement {
+    // Which dangerous cards the user has opened. Keyed by id so a card that
+    // arrives later starts closed.
+    let revealed = signal(Vec::<String>::new());
+    view().flex_col().gap_2().p_3().children(approvals.into_iter().map(
+        move |card| {
+            let open = revealed.get().contains(&card.id);
+            let needs_reveal = card.warn && !open;
+            // One handler, two buttons: `Rc` so both can hold it.
+            let answer: std::rc::Rc<dyn Fn(bool)> = {
+                let state = state;
+                let id = card.id.clone();
+                std::rc::Rc::new(move |approved: bool| {
+                    let state = state;
+                    let id = id.clone();
+                    spawn(async move {
+                        let current = state.get();
+                        match post_approval(&current.url, &current.token, &id, approved).await {
+                            Ok(true) => {
+                                let id = id.clone();
+                                state.update(|state| {
+                                    state.approvals.retain(|card| card.id != id);
+                                    state.status.clear();
+                                });
+                            }
+                            Ok(false) => state.update(|state| {
+                                state.status =
+                                    "The desktop already answered this.".to_string();
+                            }),
+                            Err(error) => state.update(|state| state.status = error),
+                        }
+                    })
+                    .detach_task();
+                })
+            };
+            let reveal = {
+                let revealed = revealed;
+                let id = card.id.clone();
+                move || {
+                    let id = id.clone();
+                    revealed.update(|open| {
+                        if !open.contains(&id) {
+                            open.push(id);
+                        }
+                    });
+                }
+            };
+
+            view()
+                .flex_col()
+                .gap_2()
+                .p_3()
+                .rounded(px(10.0))
+                .bg(move || theme().secondary)
+                .when(card.warn, |this| {
+                    this.border_1()
+                        .border_color(move || theme().destructive)
+                })
+                .child(
+                    text(format!("Approval needed · {}", card.prompt))
+                        .text_size(px(14.0)),
+                )
+                .when_some(card.detail.clone(), |this, detail| {
+                    // Shown only once it matters: a closed card says what it
+                    // asks and nothing else.
+                    this.when(open || !card.warn, |this| {
+                        this.child(
+                            text(detail)
+                                .text_size(px(12.0))
+                                .text_color(move || theme().muted_foreground),
+                        )
+                    })
+                })
+                .when(card.warn && !open, |this| {
+                    this.child(
+                        text("This changes the machine outside the project.")
+                            .text_size(px(12.0))
+                            .text_color(move || theme().destructive),
+                    )
+                })
+                .child(
+                    view()
+                        .flex_row()
+                        .gap_2()
+                        .justify_end()
+                        .child(
+                            view()
+                                .px_3()
+                                .py_1()
+                                .rounded(px(8.0))
+                                .bg(move || theme().background)
+                                .on_press({
+                                    let answer = std::rc::Rc::clone(&answer);
+                                    move || answer(false)
+                                })
+                                .child(text("Deny").text_size(px(13.0))),
+                        )
+                        .child(
+                            view()
+                                .px_3()
+                                .py_1()
+                                .rounded(px(8.0))
+                                .bg(move || theme().primary)
+                                .on_press(move || {
+                                    if needs_reveal {
+                                        reveal();
+                                    } else {
+                                        answer(true);
+                                    }
+                                })
+                                .child(
+                                    text(if needs_reveal { "Review" } else { "Allow" })
+                                        .text_size(px(13.0))
+                                        .text_color(move || theme().primary_foreground),
+                                ),
+                        ),
+                )
+        },
+    ))
 }
 
 /// The first screen: the relay's address, the pairing code, and the exchange.
@@ -542,6 +690,59 @@ async fn post_prompt(url: &str, token: &str, id: &str, text: &str) -> Result<Str
     }
 }
 
+/// The approval cards the desktop is waiting on.
+async fn fetch_approvals(url: &str, token: &str) -> Result<Vec<Approval>, String> {
+    let body = get(url, token, "/approvals").await?;
+    let parsed: serde_json::Value = serde_json::from_str(&body)
+        .map_err(|_| "the relay answered with something else".to_string())?;
+    Ok(read_approvals(&parsed))
+}
+
+/// The cards in a `/approvals` response.
+fn read_approvals(parsed: &serde_json::Value) -> Vec<Approval> {
+    parsed
+        .get("approvals")
+        .and_then(|value| value.as_array())
+        .into_iter()
+        .flatten()
+        .map(|card| Approval {
+            id: text_of(card, "id"),
+            prompt: text_of(card, "prompt"),
+            detail: card
+                .get("detail")
+                .and_then(|value| value.as_str())
+                .map(str::to_string),
+            warn: card
+                .get("warn")
+                .and_then(|value| value.as_bool())
+                .unwrap_or(false),
+        })
+        .collect()
+}
+
+/// Answers a card. `Ok(true)` when this call answered it, `Ok(false)` when the
+/// desktop already had - which the screen should say, not hide.
+async fn post_approval(
+    url: &str,
+    token: &str,
+    id: &str,
+    approved: bool,
+) -> Result<bool, String> {
+    let body = serde_json::json!({ "id": id, "approved": approved }).to_string();
+    let response = fetch(
+        HttpRequest::post(format!("{}/approval", trim_url(url)), body)
+            .header("Authorization", format!("Bearer {token}"))
+            .header("Content-Type", "application/json"),
+    )
+    .await
+    .map_err(|error| format!("could not reach the desktop: {error}"))?;
+    match response.status() {
+        202 => Ok(true),
+        409 => Ok(false),
+        other => Err(format!("the relay answered {other}")),
+    }
+}
+
 /// Trades a pairing code for a token.
 async fn exchange_code(url: &str, code: &str) -> Result<String, String> {
     let response = fetch(format!(
@@ -623,10 +824,17 @@ fn open_session(state: Signal<State>, id: String) {
     });
     spawn(async move {
         let current = state.get();
-        match fetch_messages(&current.url, &current.token, &id).await {
-            Ok(messages) => state.update(|state| state.messages = messages),
-            Err(error) => state.update(|state| state.status = error),
-        }
+        let messages = fetch_messages(&current.url, &current.token, &id).await;
+        let approvals = fetch_approvals(&current.url, &current.token).await;
+        state.update(|state| {
+            match messages {
+                Ok(messages) => state.messages = messages,
+                Err(error) => state.status = error,
+            }
+            if let Ok(approvals) = approvals {
+                state.approvals = approvals;
+            }
+        });
     })
     .detach_task();
 }
@@ -696,6 +904,38 @@ mod tests {
             "type": "model", "model": "x"
         })))
         .is_none());
+    }
+
+    #[test]
+    fn an_approval_carries_the_words_and_the_warning() {
+        let cards = super::read_approvals(&serde_json::json!({
+            "approvals": [
+                {
+                    "id": "tool-1",
+                    "prompt": "Write this file?",
+                    "detail": "File: \"a.txt\"",
+                    "warn": false
+                },
+                {
+                    "id": "tool-2",
+                    "prompt": "Run this command?",
+                    "detail": null,
+                    "warn": true
+                }
+            ]
+        }));
+        assert_eq!(cards.len(), 2);
+        assert_eq!(cards[0].prompt, "Write this file?");
+        assert!(!cards[0].warn);
+        assert!(cards[1].warn, "a card outside the project must warn");
+        assert_eq!(cards[1].detail, None);
+    }
+
+    #[test]
+    fn no_cards_is_an_empty_list_not_an_error() {
+        assert!(super::read_approvals(&serde_json::json!({"approvals": []})).is_empty());
+        // A response without the key is still no cards, not a crash.
+        assert!(super::read_approvals(&serde_json::json!({})).is_empty());
     }
 
     #[test]

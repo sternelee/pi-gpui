@@ -90,11 +90,26 @@ All five are in; what each one actually does is noted with it.
    the desktop does not have open is a 409, not a silent success: the store
    holds every session ever, the registry only what is open.
 5. **The phone** — `mobile/`, an nsh app in Rust. Lists, reads, prompts.
+6. **Approvals** — `GET /approvals`, `POST /approval`. The desktop registers
+   each card it shows; a phone lists them and answers by id.
 
-Not yet: approval answers from the phone. An approval is one-shot and bound to
-an exact effect, and answering it from a second screen is a question about
-whether the card should be answerable twice at all — the desktop already shows
-it, so the phone would be a second place to say yes to the same thing.
+### Why two screens can answer the same card
+
+`ToolConfirmation::respond` takes the sender out of its slot, so the second
+answer to a card is silently dropped. That is what makes this safe without a
+lock or a coordinator: whichever screen answers first wins, and the other
+learns nothing and breaks nothing. The relay removes a card when the desktop
+answers it, and the phone gets `409` rather than a false success.
+
+Two limits are deliberate:
+
+- **A card expires after five minutes.** octet's own timeout is five minutes;
+  a longer window would let a phone answer yesterday's question.
+- **A card outside the project asks twice on the phone.** The first press opens
+  what it would do, the second allows it. A phone is the screen least likely to
+  be read carefully, and the card that can change the machine should not be one
+  press away. The desktop, where the full technical detail is one click away,
+  keeps its single press.
 
 ## Running it
 
