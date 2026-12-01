@@ -72,11 +72,37 @@ keeps the unauthenticated surface to one endpoint with a short-lived secret.
 
 ## Build order
 
-Each step is shippable on its own, and the desktop stays working throughout:
+Each step is shippable on its own, and the desktop stays working throughout.
+All five are in; what each one actually does is noted with it.
 
-1. `GET /sessions` and `GET /sessions/:id/entries` — read-only, no auth on
-   loopback. Proves the entry format survives the hop.
-2. Pairing and the token, so the listener can leave loopback.
-3. `GET /sessions/:id/stream` — the same entries, live.
-4. `POST /sessions/:id/prompt` and `POST /sessions/:id/approval`.
-5. The nsh phone app, against a relay that already works.
+1. **Read** — `GET /sessions`, `GET /sessions/:id/entries?after=`. A cursor is
+   an entry id, so resuming is asking for what follows the last id seen.
+2. **Pairing** — `POST /pair?code=`. A six-digit code, spent on first attempt
+   right or wrong, for a 32-byte token. Tokens are stored as SHA-256 digests in
+   `~/.pi-gpui/relay-tokens` (0600), so a copy of the file is not a copy of the
+   credentials.
+3. **Streaming** — `GET /sessions/:id/stream?after=`. Server-sent events, one
+   frame per entry, a comment frame every 15 s. The journal is polled at
+   250 ms: it is written by another process with an ordinary append, so there
+   is nothing to subscribe to.
+4. **Prompt** — `POST /prompt` with `{"id":…,"text":…}`. Handed to the
+   desktop's running octet through the same handle the composer uses. A session
+   the desktop does not have open is a 409, not a silent success: the store
+   holds every session ever, the registry only what is open.
+5. **The phone** — `mobile/`, an nsh app in Rust. Lists, reads, prompts.
+
+Not yet: approval answers from the phone. An approval is one-shot and bound to
+an exact effect, and answering it from a second screen is a question about
+whether the card should be answerable twice at all — the desktop already shows
+it, so the phone would be a second place to say yes to the same thing.
+
+## Running it
+
+    # desktop, relay on 7331 inside the GUI
+    PI_GPUI_RELAY=7331 "/Applications/Pi GPUI.app/Contents/MacOS/pi-gpui"
+
+    # or the relay alone, with no window
+    pi-gpui --relay 7331
+
+Either prints `PAIRING CODE: 123456` on stdout. The phone app then takes that
+code and the machine's address.
