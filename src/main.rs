@@ -14,6 +14,7 @@ mod markdown;
 mod octet;
 mod open_url;
 mod platform;
+mod relay;
 mod plugins;
 mod selectable;
 mod session_links;
@@ -55,6 +56,28 @@ fn main() {
     platform::import_from_login_shell(&octet::models::credential_variables());
     if matches!(std::env::args().nth(1).as_deref(), Some("--version" | "-V")) {
         println!("pi-gpui {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
+    // The read-only session relay a phone talks to. It runs without a window,
+    // so it can be started, tested and stopped on its own.
+    if std::env::args().nth(1).as_deref() == Some("--relay") {
+        let port = std::env::args()
+            .nth(2)
+            .and_then(|value| value.parse::<u16>().ok())
+            .unwrap_or(7331);
+        let runtime = tokio::runtime::Runtime::new().expect("relay runtime");
+        runtime.block_on(async {
+            match relay::serve(port).await {
+                Ok(bound) => eprintln!("pi-gpui: relay on http://127.0.0.1:{bound}"),
+                Err(error) => {
+                    eprintln!("pi-gpui: relay failed to bind {port}: {error}");
+                    std::process::exit(1);
+                }
+            }
+            // Serve until the process is stopped; the listener task holds the
+            // socket for as long as the runtime lives.
+            std::future::pending::<()>().await;
+        });
         return;
     }
     // The octet session catalog without the window, for the same reason.
