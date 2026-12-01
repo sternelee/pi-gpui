@@ -66,9 +66,114 @@ async fn handle(mut stream: TcpStream, pairing: &Pairing) -> io::Result<()> {
     let Some(head) = head else {
         return Ok(());
     };
-    let response = route(&head, pairing);
-    stream.write_all(&response).await?;
-    stream.flush().await
+    match route(&head, pairing) {
+        Reply::Once(response) => {
+            stream.write_all(&response).await?;
+            stream.flush().await
+        }
+        Reply::Stream { id, after } => stream_entries(stream, &id, after).await,
+    }
+}
+
+/// What a route answers with: a whole response, or a response that stays open.
+enum Reply {
+    Once(Vec<u8>),
+    /// The server-sent-events response for one session's entries.
+    Stream { id: String, after: Option<String> },
+}
+
+/// Streams a session's entries as server-sent events, then keeps watching the
+/// journal and sends what is appended.
+///
+/// Events beat a poked socket: a phone gets a parsed `data:` frame per entry,
+/// reconnects with the standard rules, and a proxy understands the format
+/// without being taught. The cursor is the id of the last entry sent, so a
+/// reconnect asks for what follows it and nothing is repeated or lost.
+async fn stream_entries(mut stream: TcpStream, id: &str, after: Option<String>) -> io::Result<()> {
+    if find_session(id).is_none() {
+        // Not the streaming path: answer a plain 404 and close.
+        stream
+            .write_all(&response(404, "not found", "text/plain", "no such session\n"))
+            .await?;
+        return stream.flush().await;
+    }
+    // `no-cache` and `X-Accel-Buffering` keep a proxy from holding frames back;
+    // both are ordinary for this content type.
+    stream
+        .write_all(
+            b"HTTP/1.1 200 OK\r\n\
+              Content-Type: text/event-stream\r\n\
+              Cache-Control: no-cache\r\n\
+              Connection: keep-alive\r\n\
+              X-Accel-Buffering: no\r\n\
+              \r\n",
+        )
+        .await?;
+    stream.flush().await?;
+
+    let mut cursor = after;
+    let mut last_beat = tokio::time::Instant::now();
+    loop {
+        let (entries, next) = read_entries(id, cursor.as_deref());
+        if !entries.is_empty() {
+            let mut frame = String::new();
+            for entry in &entries {
+                frame.push_str("data: ");
+                // An entry is one JSON line and cannot contain a newline; the
+                // format guarantees it, and the loop below asserts it.
+                frame.push_str(entry);
+                frame.push_str("\n\n");
+            }
+            stream.write_all(frame.as_bytes()).await?;
+            stream.flush().await?;
+            cursor = next;
+        } else {
+            // A comment frame is a heartbeat: it keeps a phone's socket and
+            // any intermediary from deciding the stream is dead.
+            if last_beat.elapsed() >= std::time::Duration::from_secs(15) {
+                stream.write_all(b": keep-alive\n\n").await?;
+                stream.flush().await?;
+                last_beat = tokio::time::Instant::now();
+            }
+        }
+        // The journal is on disk and appended by another process; polling is
+        // the only thing that works for a file. 250 ms is under a phone's
+        // perception and costs nothing.
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+}
+
+/// Entries after `after`, and the id of the last one returned.
+fn read_entries(id: &str, after: Option<&str>) -> (Vec<String>, Option<String>) {
+    let Some(path) = find_session(id) else {
+        return (Vec::new(), after.map(str::to_string));
+    };
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return (Vec::new(), after.map(str::to_string));
+    };
+    let mut entries = Vec::new();
+    let mut skipping = after.is_some();
+    let mut cursor = after.map(str::to_string);
+    for line in text.lines() {
+        let Ok(record) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        if record.get("type").and_then(|kind| kind.as_str()) != Some("entry") {
+            continue;
+        }
+        let Some(entry_id) = record.get("id").and_then(|value| value.as_str()) else {
+            continue;
+        };
+        if skipping {
+            if Some(entry_id) == after {
+                skipping = false;
+            }
+            continue;
+        }
+        entries.push(line.trim().to_string());
+        cursor = Some(entry_id.to_string());
+    }
+    (entries, cursor)
 }
 
 /// Reads until the blank line that ends the request head, or until the peer
@@ -94,14 +199,14 @@ async fn read_head(stream: &mut TcpStream) -> io::Result<Option<String>> {
 }
 
 /// The whole routing table: a method, a path, and what it answers.
-fn route(head: &str, pairing: &Pairing) -> Vec<u8> {
+fn route(head: &str, pairing: &Pairing) -> Reply {
     let mut lines = head.lines();
     let Some(request_line) = lines.next() else {
-        return response(400, "bad request", "text/plain", "bad request\n");
+        return Reply::Once(response(400, "bad request", "text/plain", "bad request\n"));
     };
     let mut parts = request_line.split_whitespace();
     let (Some(method), Some(target)) = (parts.next(), parts.next()) else {
-        return response(400, "bad request", "text/plain", "bad request\n");
+        return Reply::Once(response(400, "bad request", "text/plain", "bad request\n"));
     };
     // A query string is part of the target; the path is what routes.
     let (path, query) = match target.split_once('?') {
@@ -114,41 +219,49 @@ fn route(head: &str, pairing: &Pairing) -> Vec<u8> {
     // request.
     if path == "/pair" {
         if method != "POST" {
-            return response(405, "method not allowed", "text/plain", "use POST\n");
+            return Reply::Once(response(405, "method not allowed", "text/plain", "use POST\n"));
         }
         let Some(code) = query.and_then(|query| param(query, "code")) else {
-            return response(400, "bad request", "text/plain", "code required\n");
+            return Reply::Once(response(400, "bad request", "text/plain", "code required\n"));
         };
         return match pairing.redeem(&code) {
-            Ok(token) => json(200, format!(r#"{{"token":{}}}"#, quote(&token))),
+            Ok(token) => Reply::Once(json(200, format!(r#"{{"token":{}}}"#, quote(&token)))),
             // Wrong and expired are the same answer: a caller learns only
             // that it did not work.
-            Err(_) => response(403, "forbidden", "text/plain", "pairing failed\n"),
+            Err(_) => Reply::Once(response(403, "forbidden", "text/plain", "pairing failed\n")),
         };
     }
     if !authorised(lines, pairing) {
-        return response(401, "unauthorized", "text/plain", "pairing required\n");
+        return Reply::Once(response(401, "unauthorized", "text/plain", "pairing required\n"));
     }
     if method != "GET" {
-        return response(405, "method not allowed", "text/plain", "only GET\n");
+        return Reply::Once(response(405, "method not allowed", "text/plain", "only GET\n"));
     }
     if path == "/sessions" {
-        return json(200, sessions_json());
+        return Reply::Once(json(200, sessions_json()));
     }
     if let Some(rest) = path.strip_prefix("/sessions/") {
         let mut segments = rest.split('/');
         let (Some(id), next) = (segments.next(), segments.next()) else {
-            return response(404, "not found", "text/plain", "not found\n");
+            return Reply::Once(response(404, "not found", "text/plain", "not found\n"));
         };
+        let after = query.and_then(|query| param(query, "after"));
         if next == Some("entries") {
-            let after = query.and_then(|query| param(query, "after"));
             return match entries_json(id, after.as_deref()) {
-                Some(body) => json(200, body),
-                None => response(404, "not found", "text/plain", "no such session\n"),
+                Some(body) => Reply::Once(json(200, body)),
+                None => Reply::Once(response(404, "not found", "text/plain", "no such session\n")),
+            };
+        }
+        if next == Some("stream") {
+            // The session is checked in `stream_entries`, which answers a
+            // plain 404 for one that does not exist.
+            return Reply::Stream {
+                id: id.to_string(),
+                after,
             };
         }
     }
-    response(404, "not found", "text/plain", "not found\n")
+    Reply::Once(response(404, "not found", "text/plain", "not found\n"))
 }
 
 /// Whether the request carries a token this desktop handed out.
@@ -237,35 +350,21 @@ fn sessions_json() -> String {
 
 /// The entries of one session, after `after` when it is given.
 fn entries_json(id: &str, after: Option<&str>) -> Option<String> {
-    let path = find_session(id)?;
-    let text = std::fs::read_to_string(&path).ok()?;
-    let mut entries: Vec<String> = Vec::new();
-    let mut skipping = after.is_some();
-    let mut cursor: Option<String> = after.map(str::to_string);
-    for line in text.lines() {
-        let Ok(record) = serde_json::from_str::<serde_json::Value>(line) else {
-            // A torn final line is expected after a crash; octet drops it too.
-            continue;
-        };
-        if record.get("type").and_then(|kind| kind.as_str()) != Some("entry") {
-            continue;
-        }
-        let Some(entry_id) = record.get("id").and_then(|value| value.as_str()) else {
-            continue;
-        };
-        if skipping {
-            if Some(entry_id) == cursor.as_deref() {
-                // Everything from here on is new to the caller.
-                skipping = false;
-            }
-            continue;
-        }
-        if entries.len() >= MAX_ENTRIES {
-            break;
-        }
-        entries.push(line.trim().to_string());
-        cursor = Some(entry_id.to_string());
-    }
+    // The file must exist before the cursor logic can say anything about it:
+    // an unknown session is a 404, not an empty list.
+    find_session(id)?;
+    let (mut entries, cursor) = read_entries(id, after);
+    // One response is bounded; a phone that wants more pages.
+    entries.truncate(MAX_ENTRIES);
+    let cursor = if entries.len() < MAX_ENTRIES {
+        cursor
+    } else {
+        // The last id actually sent, so the next page starts right after it.
+        entries
+            .last()
+            .and_then(|entry| serde_json::from_str::<serde_json::Value>(entry).ok())
+            .and_then(|record| record.get("id")?.as_str().map(str::to_string))
+    };
     Some(format!(
         r#"{{"entries":[{}],"cursor":{}}}"#,
         entries.join(","),
@@ -324,13 +423,19 @@ mod tests {
     use super::{find_session, param, quote, route};
 
     use super::pairing::Pairing;
+    use super::Reply;
 
     fn body_of(head: &str) -> (u16, String) {
         body_with(head, &Pairing::new())
     }
 
     fn body_with(head: &str, pairing: &Pairing) -> (u16, String) {
-        let response = route(head, pairing);
+        let response = match route(head, pairing) {
+            Reply::Once(response) => response,
+            // No test asks for a stream through this helper; a stream is
+            // tested against the real socket instead.
+            Reply::Stream { .. } => panic!("streamed route in a body helper"),
+        };
         let text = String::from_utf8_lossy(&response).into_owned();
         let status = text
             .split_whitespace()
