@@ -83,7 +83,7 @@ function DockToggle(props: {
   shown: boolean;
   onPress: () => void;
 }) {
-  if (!props.shown) return null;
+  if (!props.shown) return <View style={{ width: 0 }} />;
   return (
     <IconButton
       icon={<Icon name={props.side === "left" ? "PanelLeft" : "PanelRight"} colors={props.colors} size="xsmall" />}
@@ -116,16 +116,16 @@ export function TitleBar(props: {
       style={{
         flexDirection: "row",
         alignItems: "center",
-        width: "100%",
-        height: TITLE_BAR_HEIGHT,
+        alignSelf: "stretch",
+        minHeight: TITLE_BAR_HEIGHT,
         backgroundColor: props.active ? colors.titleBarBackground : colors.titleBarInactiveBackground,
         borderBottomWidth: 1,
         borderBottomColor: colors.borderVariant,
-        paddingLeft: TRAFFIC_LIGHT_PADDING,
         paddingRight: 10,
         gap: 12,
       }}
     >
+      <View style={{ width: TRAFFIC_LIGHT_PADDING, height: TITLE_BAR_HEIGHT }} />
       <DockToggle
         side="left"
         colors={colors}

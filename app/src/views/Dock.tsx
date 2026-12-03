@@ -126,7 +126,7 @@ export function Dock(props: {
       style={{
         width: props.width,
         flexShrink: 0,
-        position: props.floating ? "absolute" : "relative",
+        position: props.floating ? "absolute" : undefined,
         top: props.floating ? 0 : undefined,
         height: props.floating ? "100%" : undefined,
         left: props.floating && props.side === "left" ? 0 : undefined,

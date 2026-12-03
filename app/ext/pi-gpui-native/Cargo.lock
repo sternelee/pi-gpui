@@ -1431,6 +1431,7 @@ dependencies = [
  "libc",
  "octet-agent",
  "octet-ai",
+ "regex",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -1443,6 +1444,7 @@ dependencies = [
 name = "pi-gpui-native"
 version = "0.1.0"
 dependencies = [
+ "futures",
  "nsh-core",
  "pi-core",
  "serde_json",

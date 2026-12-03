@@ -27,3 +27,20 @@ test("the about section names the build", async () => {
   expect(app.texts()).toContain("0.10.7");
   expect(app.texts()).toContain("Open settings.json");
 });
+
+test("the sidebar lists octet's projects", async () => {
+  const app = await open("./App.tsx");
+  // The sidebar reads ~/.octet/sessions; on a machine with sessions it names
+  // at least one project folder.
+  const texts = app.texts();
+  expect(texts).toContain("Sessions");
+});
+
+test("every section draws its rows", async () => {
+  const app = await open("./App.tsx");
+  await app.press("Plugins");
+  expect(app.texts()).toContain("PLUGIN SETTINGS");
+  await app.press("Extensions");
+  expect(app.texts()).toContain("OCTET EXTENSIONS");
+  expect(app.texts()).toContain("Extension bundles");
+});

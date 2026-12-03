@@ -3,12 +3,15 @@
 //! the desktop app links too, so both front ends read the same files.
 
 use nsh_core::prelude::*;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use pi_core::octet::history::{Part, Role, Value_};
 
 /// What the nshm exports to TSX.
 #[native_module("pi-gpui-native")]
 fn native(registry: &mut Registry) {
-    registry.module::<Backend>();
+    registry.module::<Backend>().class::<Session>();
 }
 
 /// The backend, as TSX sees it.
@@ -41,8 +44,7 @@ impl Backend {
         pi_core::octet::sessions::root().display().to_string()
     }
 
-    /// Every workspace octet has sessions for, newest first: the path, its
-    /// name, and how many sessions it holds.
+    /// Every workspace octet has sessions for, newest first.
     pub fn workspaces() -> String {
         let root = pi_core::octet::sessions::root();
         let Ok(entries) = std::fs::read_dir(&root) else {
@@ -52,8 +54,6 @@ impl Backend {
             .flatten()
             .filter(|entry| entry.path().is_dir())
             .filter_map(|entry| {
-                // The directory name is the workspace key; the sessions in it
-                // carry the path they belong to.
                 let sessions = pi_core::octet::sessions::list_in(&entry.path());
                 let first = sessions.first()?;
                 let path = pi_core::octet::sessions::workspace_of(&first.path)?
@@ -71,19 +71,14 @@ impl Backend {
                 }))
             })
             .collect();
-        rows.sort_by_key(|row| {
-            std::cmp::Reverse(row["updated"].as_u64().unwrap_or(0))
-        });
+        rows.sort_by_key(|row| std::cmp::Reverse(row["updated"].as_u64().unwrap_or(0)));
         serde_json::Value::Array(rows).to_string()
     }
 
-    /// The sessions of a workspace, newest first: id, title, when it was last
-    /// written, and how long ago that was.
+    /// The sessions of a workspace, newest first.
     pub fn sessions(workspace: String, limit: u32) -> String {
-        let sessions = pi_core::sessions::list_for_sidebar(
-            Path::new(&workspace),
-            limit as usize,
-        );
+        let sessions =
+            pi_core::sessions::list_for_sidebar(Path::new(&workspace), limit as usize);
         let rows: Vec<serde_json::Value> = sessions
             .into_iter()
             .map(|session| {
@@ -104,8 +99,7 @@ impl Backend {
         serde_json::Value::Array(rows).to_string()
     }
 
-    /// The settings file, as the app reads it: the theme, the fonts, and the
-    /// sizes. Unreadable values fall back one by one, as the desktop app does.
+    /// The settings file, as the app reads it.
     pub fn settings() -> String {
         let path = pi_core::sessions::app_data_directory()
             .map(|directory| directory.join("settings.json"));
@@ -134,9 +128,399 @@ impl Backend {
             return false;
         };
         let text = std::fs::read_to_string(&path).unwrap_or_default();
-        let parsed: serde_json::Value = serde_json::from_str(&value)
-            .unwrap_or(serde_json::Value::String(value));
+        let parsed: serde_json::Value =
+            serde_json::from_str(&value).unwrap_or(serde_json::Value::String(value));
         let next = pi_core::settings::set_top_level_value(&text, &key, &parsed);
         std::fs::write(&path, next).is_ok()
+    }
+
+    /// The transcript of a session file, oldest first: what the list draws.
+    pub fn transcript(path: String) -> String {
+        let Ok(view) = pi_core::octet::history::read(Path::new(&path)) else {
+            return "[]".to_owned();
+        };
+        let rows: Vec<serde_json::Value> = view
+            .active_branch()
+            .into_iter()
+            .filter_map(|entry| {
+                let at = entry.at_unix_ms;
+                match &entry.value {
+                    Value_::Message { role, parts, .. } => {
+                        let text: String = parts
+                            .iter()
+                            .filter_map(|part| match part {
+                                Part::Text(text) => Some(text.as_str()),
+                                _ => None,
+                            })
+                            .collect::<Vec<_>>()
+                            .join("");
+                        let thinking: Vec<&str> = parts
+                            .iter()
+                            .filter_map(|part| match part {
+                                Part::Reasoning(text) => Some(text.as_str()),
+                                _ => None,
+                            })
+                            .collect();
+                        let tools: Vec<serde_json::Value> = parts
+                            .iter()
+                            .filter_map(|part| match part {
+                                Part::ToolCall { id, name, args } => Some(serde_json::json!({
+                                    "id": id,
+                                    "name": name,
+                                    "detail": args.to_string(),
+                                })),
+                                Part::ToolResult {
+                                    id,
+                                    name,
+                                    text,
+                                    is_error,
+                                } => Some(serde_json::json!({
+                                    "id": id,
+                                    "name": name.clone().unwrap_or_default(),
+                                    "output": text,
+                                    "failed": is_error,
+                                })),
+                                _ => None,
+                            })
+                            .collect();
+                        Some(serde_json::json!({
+                            "kind": match role {
+                                Role::User => "user",
+                                Role::Assistant => "assistant",
+                            },
+                            "text": text,
+                            "thinking": thinking,
+                            "tools": tools,
+                            "at": at,
+                        }))
+                    }
+                    Value_::Compaction { summary } => Some(serde_json::json!({
+                        "kind": "summary",
+                        "headline": "Context compacted",
+                        "detail": summary,
+                        "at": at,
+                    })),
+                    Value_::BranchSummary { summary, .. } => Some(serde_json::json!({
+                        "kind": "summary",
+                        "headline": "Summary of the branch you left",
+                        "detail": summary,
+                        "at": at,
+                    })),
+                    _ => None,
+                }
+            })
+            .collect();
+        serde_json::Value::Array(rows).to_string()
+    }
+
+    /// Opens a file in whatever the system uses for it: the settings file, a
+    /// session's transcript, a theme.
+    pub fn open_file(path: String) -> bool {
+        let opener = if cfg!(target_os = "macos") {
+            "open"
+        } else if cfg!(target_os = "windows") {
+            "explorer"
+        } else {
+            "xdg-open"
+        };
+        std::process::Command::new(opener)
+            .arg(&path)
+            .spawn()
+            .is_ok()
+    }
+
+    /// Reveals a folder in the system's file manager.
+    pub fn open_folder(path: String) -> bool {
+        Self::open_file(path)
+    }
+
+    /// The workspace's changes, as the Changes panel draws them.
+    pub fn changes(workspace: String) -> String {
+        let Ok(files) = pi_core::diff::changes(Path::new(&workspace)) else {
+            return "[]".to_owned();
+        };
+        let rows: Vec<serde_json::Value> = files
+            .into_iter()
+            .map(|file| {
+                serde_json::json!({
+                    "path": file.path,
+                    "oldPath": file.old_path,
+                    "status": match file.status {
+                        pi_core::diff::FileStatus::Modified => "modified",
+                        pi_core::diff::FileStatus::Added => "added",
+                        pi_core::diff::FileStatus::Deleted => "deleted",
+                        pi_core::diff::FileStatus::Renamed => "renamed",
+                        pi_core::diff::FileStatus::Untracked => "untracked",
+                    },
+                    "binary": file.binary,
+                    "additions": file.additions,
+                    "deletions": file.deletions,
+                    "lines": file.lines.into_iter().map(|line| serde_json::json!({
+                        "kind": match line.kind {
+                            pi_core::diff::LineKind::Hunk => "hunk",
+                            pi_core::diff::LineKind::Context => "context",
+                            pi_core::diff::LineKind::Added => "added",
+                            pi_core::diff::LineKind::Removed => "removed",
+                        },
+                        "text": line.text,
+                    })).collect::<Vec<_>>(),
+                })
+            })
+            .collect();
+        serde_json::Value::Array(rows).to_string()
+    }
+
+    /// The entries of one folder, folders first: name and whether it is one.
+    pub fn directory(path: String) -> String {
+        let rows: Vec<serde_json::Value> = pi_core::diff::list_directory(Path::new(&path))
+            .into_iter()
+            .map(|(name, is_dir)| serde_json::json!({ "name": name, "isDir": is_dir }))
+            .collect();
+        serde_json::Value::Array(rows).to_string()
+    }
+
+    /// Searches the sessions of every workspace. `query` is JSON: text,
+    /// caseSensitive, wholeWord, regex. Returns the hits grouped by session.
+    pub fn search(query: String) -> String {
+        let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&query) else {
+            return "[]".to_owned();
+        };
+        let query = pi_core::session_search::Query {
+            text: parsed["text"].as_str().unwrap_or_default().to_owned(),
+            case_sensitive: parsed["caseSensitive"].as_bool().unwrap_or(false),
+            whole_word: parsed["wholeWord"].as_bool().unwrap_or(false),
+            regex: parsed["regex"].as_bool().unwrap_or(false),
+        };
+        let Ok(Some(compiled)) = query.compile() else {
+            return "[]".to_owned();
+        };
+        let workspaces: Vec<PathBuf> = Self::workspaces()
+            .parse::<serde_json::Value>()
+            .ok()
+            .and_then(|value| {
+                value.as_array().map(|rows| {
+                    rows.iter()
+                        .filter_map(|row| row["path"].as_str())
+                        .map(PathBuf::from)
+                        .collect()
+                })
+            })
+            .unwrap_or_default();
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let results = pi_core::session_search::search(&workspaces, &compiled, &cancel);
+        let rows: Vec<serde_json::Value> = results
+            .sessions
+            .into_iter()
+            .map(|session| {
+                serde_json::json!({
+                    "sessionId": session.path.display().to_string(),
+                    "sessionTitle": session.title,
+                    "project": session
+                        .workspace
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
+                    "matches": session.hits.into_iter().map(|hit| {
+                        // The excerpt with its match split out, so TSX can
+                        // mark it without measuring bytes.
+                        let (before, matched, after) = match hit.ranges.first() {
+                            Some(range) => (
+                                hit.excerpt[..range.start].to_string(),
+                                hit.excerpt[range.clone()].to_string(),
+                                hit.excerpt[range.end..].to_string(),
+                            ),
+                            None => (hit.excerpt.clone(), String::new(), String::new()),
+                        };
+                        serde_json::json!({
+                            "before": before,
+                            "match": matched,
+                            "after": after,
+                        })
+                    }).collect::<Vec<_>>(),
+                })
+            })
+            .collect();
+        serde_json::Value::Array(rows).to_string()
+    }
+
+    /// The models octet's catalog offers: id, name, and the provider's label.
+    pub fn models() -> String {
+        let Ok(catalog) = pi_core::octet::models::catalog() else {
+            return "[]".to_owned();
+        };
+        let rows: Vec<serde_json::Value> = catalog
+            .models()
+            .map(|spec| {
+                serde_json::json!({
+                    "id": spec.id.0,
+                    "name": spec.display_name.clone().unwrap_or_else(|| spec.api_name.clone()),
+                    "provider": spec.endpoint.0,
+                })
+            })
+            .collect();
+        serde_json::Value::Array(rows).to_string()
+    }
+}
+
+/// A live octet session, as TSX drives it: send a prompt, steer a run, stop it,
+/// compact the context. Its events arrive on a channel the app polls.
+#[class]
+pub struct Session {
+    inner: Mutex<Option<Live>>,
+}
+
+struct Live {
+    handle: pi_core::octet::session::SessionHandle,
+    events: futures::channel::mpsc::UnboundedReceiver<pi_core::octet::OctetEvent>,
+    file: PathBuf,
+}
+
+#[class]
+impl Session {
+    /// A session that has not started yet.
+    pub fn new() -> Self {
+        Session {
+            inner: Mutex::new(None),
+        }
+    }
+
+    /// Starts octet on `workspace`, writing to `session_file` (empty: a new
+    /// one). The model is the catalog's first unless `model` names another.
+    pub fn start(&mut self, workspace: String, session_file: String, model: String) -> String {
+        let workspace = PathBuf::from(workspace);
+        let file = if session_file.is_empty() {
+            let directory = pi_core::octet::sessions::workspace_dir(&workspace);
+            let _ = std::fs::create_dir_all(&directory);
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_millis())
+                .unwrap_or(0);
+            directory.join(format!("{stamp}.jsonl"))
+        } else {
+            PathBuf::from(session_file)
+        };
+        let model = if model.is_empty() {
+            let first = pi_core::octet::models::catalog()
+                .ok()
+                .and_then(|catalog| catalog.models().next().map(|spec| spec.id.0.clone()));
+            match first.and_then(|id| pi_core::octet::models::resolve(&id).ok()) {
+                Some(model) => model,
+                None => return "octet's catalog has no models".to_owned(),
+            }
+        } else {
+            match pi_core::octet::models::resolve(&model) {
+                Ok(model) => model,
+                Err(error) => return error,
+            }
+        };
+        let config = pi_core::octet::session::SessionConfig {
+            workspace,
+            session_file: file.clone(),
+            system: String::new(),
+            model,
+        };
+        let (handle, events) = pi_core::octet::session::start(config);
+        *self.inner.lock().unwrap() = Some(Live {
+            handle,
+            events,
+            file: file.clone(),
+        });
+        file.display().to_string()
+    }
+
+    /// Sends a prompt. While a run is going the message steers it instead.
+    pub fn prompt(&self, text: String, steering: bool) -> bool {
+        let guard = self.inner.lock().unwrap();
+        let Some(live) = guard.as_ref() else {
+            return false;
+        };
+        let result = if steering {
+            live.handle.steer(text)
+        } else {
+            live.handle.prompt(text)
+        };
+        result.is_ok()
+    }
+
+    /// Stops the run in flight.
+    pub fn cancel(&self) -> bool {
+        let guard = self.inner.lock().unwrap();
+        guard
+            .as_ref()
+            .is_some_and(|live| live.handle.cancel().is_ok())
+    }
+
+    /// Replaces older history with a summary.
+    pub fn compact(&self) -> bool {
+        let guard = self.inner.lock().unwrap();
+        guard
+            .as_ref()
+            .is_some_and(|live| live.handle.compact(None).is_ok())
+    }
+
+    /// The events that arrived since the last call, as JSON: `delta`,
+    /// `tool_started`, `tool_finished`, `turn_finished`, `failed`.
+    pub fn drain(&self) -> String {
+        let mut guard = self.inner.lock().unwrap();
+        let Some(live) = guard.as_mut() else {
+            return "[]".to_owned();
+        };
+        let mut out = Vec::new();
+        while let Ok(event) = live.events.try_recv() {
+            out.push(event_json(event));
+        }
+        serde_json::Value::Array(out).to_string()
+    }
+
+    /// The file this session writes to.
+    #[getter]
+    pub fn file(&self) -> String {
+        let guard = self.inner.lock().unwrap();
+        guard
+            .as_ref()
+            .map(|live| live.file.display().to_string())
+            .unwrap_or_default()
+    }
+}
+
+/// One octet event, as the transcript reads it.
+fn event_json(event: pi_core::octet::OctetEvent) -> serde_json::Value {
+    use pi_core::octet::OctetEvent;
+    match event {
+        OctetEvent::Delta { channel, text } => serde_json::json!({
+            "kind": "delta",
+            "channel": format!("{channel:?}").to_lowercase(),
+            "text": text,
+        }),
+        OctetEvent::ToolStarted { id, name, args } => serde_json::json!({
+            "kind": "tool_started",
+            "id": id,
+            "name": name,
+            "detail": args.to_string(),
+        }),
+        OctetEvent::ToolFinished {
+            id,
+            text,
+            is_error,
+            duration_ms,
+        } => serde_json::json!({
+            "kind": "tool_finished",
+            "id": id,
+            "output": text,
+            "failed": is_error,
+            "duration": duration_ms,
+        }),
+        OctetEvent::TurnFinished => serde_json::json!({ "kind": "turn_finished" }),
+        OctetEvent::Failed(error) => serde_json::json!({ "kind": "failed", "text": error }),
+        OctetEvent::Denied { name, code } => serde_json::json!({
+            "kind": "denied",
+            "name": name,
+            "text": code,
+        }),
+        OctetEvent::TreeMoved { editor_text } => serde_json::json!({
+            "kind": "tree_moved",
+            "text": editor_text.unwrap_or_default(),
+        }),
+        _ => serde_json::json!({ "kind": "other" }),
     }
 }
