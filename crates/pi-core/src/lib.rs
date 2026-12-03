@@ -18,3 +18,4 @@ pub mod session_search;
 /// without resolving a second copy.
 pub use octet_agent;
 pub use octet_ai;
+pub mod markdown;

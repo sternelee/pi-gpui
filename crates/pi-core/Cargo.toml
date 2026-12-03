@@ -23,6 +23,8 @@ fs2 = "0.4"
 base64 = "0.23.1"
 # Session search compiles the query into a regex.
 regex = "1"
+# Assistant answers are Markdown.
+pulldown-cmark = { version = "0.13.6", default-features = false }
 libc = "0.2"
 octet-agent = { git = "https://github.com/skaft-software/octet", tag = "v0.10.7" }
 octet-ai = { git = "https://github.com/skaft-software/octet", tag = "v0.10.7" }

@@ -30,10 +30,7 @@ test("the about section names the build", async () => {
 
 test("the sidebar lists octet's projects", async () => {
   const app = await open("./App.tsx");
-  // The sidebar reads ~/.octet/sessions; on a machine with sessions it names
-  // at least one project folder.
-  const texts = app.texts();
-  expect(texts).toContain("Sessions");
+  expect(app.texts()).toContain("Sessions");
 });
 
 test("every section draws its rows", async () => {
@@ -43,4 +40,15 @@ test("every section draws its rows", async () => {
   await app.press("Extensions");
   expect(app.texts()).toContain("INSTALLED");
   expect(app.texts()).toContain("AVAILABLE");
+});
+
+test("markdown draws every block kind", async () => {
+  const app = await open("./src/views/Markdown.probe.tsx");
+  const texts = app.texts();
+  expect(texts).toContain("Title");
+  expect(texts).toContain("Body text.");
+  expect(texts).toContain("First");
+  expect(texts).toContain("Second");
+  expect(texts).toContain("let x = 1;");
+  expect(texts).toContain("Quoted.");
 });

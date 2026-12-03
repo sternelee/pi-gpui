@@ -343,6 +343,13 @@ impl Backend {
         serde_json::Value::Array(rows).to_string()
     }
 
+    /// A message parsed as Markdown, as the tree the transcript walks: one
+    /// node per block, each inline run carrying its style.
+    pub fn markdown(source: String) -> String {
+        let nodes = pi_core::markdown::parse(&source);
+        serde_json::Value::Array(nodes.iter().map(node_json).collect()).to_string()
+    }
+
     /// octet's extension bundles: what is installed, and what it offers.
     pub fn extensions() -> String {
         let installed: Vec<serde_json::Value> = pi_core::octet::extensions::installed()
@@ -660,4 +667,62 @@ fn event_json(event: pi_core::octet::OctetEvent) -> serde_json::Value {
         }),
         _ => serde_json::json!({ "kind": "other" }),
     }
+}
+
+/// One Markdown block, as the transcript reads it.
+fn node_json(node: &pi_core::markdown::Node) -> serde_json::Value {
+    use pi_core::markdown::Node;
+    match node {
+        Node::Paragraph { inline, tight } => serde_json::json!({
+            "kind": "paragraph",
+            "tight": tight,
+            "inline": inline_json(inline),
+        }),
+        Node::Heading { level, inline } => serde_json::json!({
+            "kind": "heading",
+            "level": level,
+            "inline": inline_json(inline),
+        }),
+        Node::Code { language, text } => serde_json::json!({
+            "kind": "code",
+            "language": language,
+            "text": text,
+        }),
+        Node::Rule => serde_json::json!({ "kind": "rule" }),
+        Node::Quote(children) => serde_json::json!({
+            "kind": "quote",
+            "children": children.iter().map(node_json).collect::<Vec<_>>(),
+        }),
+        Node::List { start, items } => serde_json::json!({
+            "kind": "list",
+            "start": start,
+            "items": items.iter().map(|item| serde_json::json!({
+                "task": item.task,
+                "children": item.children.iter().map(node_json).collect::<Vec<_>>(),
+            })).collect::<Vec<_>>(),
+        }),
+        Node::Table { rows, header } => serde_json::json!({
+            "kind": "table",
+            "header": header,
+            "rows": rows.iter().map(|row| {
+                row.iter().map(inline_json).collect::<Vec<_>>()
+            }).collect::<Vec<_>>(),
+        }),
+    }
+}
+
+/// A block's text, with the byte ranges each style covers.
+fn inline_json(inline: &pi_core::markdown::Inline) -> serde_json::Value {
+    serde_json::json!({
+        "text": inline.text,
+        "spans": inline.spans.iter().map(|(range, style)| serde_json::json!({
+            "start": range.start,
+            "end": range.end,
+            "bold": style.bold,
+            "italic": style.italic,
+            "code": style.code,
+            "strike": style.strike,
+            "link": style.link,
+        })).collect::<Vec<_>>(),
+    })
 }

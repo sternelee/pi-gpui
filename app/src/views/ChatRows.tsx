@@ -5,6 +5,8 @@
 import { Text, View } from "nsh";
 import { Icon, Spinner } from "../ui/icons";
 import { LABEL_SIZE, type ThemeColors } from "../lib/theme";
+import { Markdown, type Block } from "./Markdown";
+import { Backend } from "pi-gpui-native";
 
 /** The room a row leaves at the sides, as `ROW_GUTTER`. */
 export const ROW_GUTTER = 28;
@@ -119,6 +121,28 @@ function UserRowView(props: { row: UserRow; colors: ThemeColors }) {
   );
 }
 
+/** The blocks of a message, parsed once per text.
+ *
+ * `Backend.markdown` is a Rust call, so it runs only when the text changes:
+ * a streaming answer would otherwise parse on every frame.
+ */
+const markdownCache = new Map<string, Block[]>();
+
+function blocksOf(text: string): Block[] {
+  const cached = markdownCache.get(text);
+  if (cached) return cached;
+  let blocks: Block[] = [];
+  try {
+    blocks = JSON.parse(Backend.markdown(text));
+  } catch {
+    blocks = [];
+  }
+  // A streaming answer makes a new string every frame; keep the cache small.
+  if (markdownCache.size > 64) markdownCache.clear();
+  markdownCache.set(text, blocks);
+  return blocks;
+}
+
 /** What the agent answered: its thoughts, then the answer. */
 function AssistantRowView(props: { row: AssistantRow; colors: ThemeColors; font: string }) {
   const colors = props.colors;
@@ -146,7 +170,13 @@ function AssistantRowView(props: { row: AssistantRow; colors: ThemeColors; font:
         </View>
       ) : null}
       {props.row.text.length > 0 ? (
-        <Text style={{ fontSize: 14, lineHeight: 21, color: colors.text }}>{props.row.text}</Text>
+        <Markdown
+          blocks={blocksOf(props.row.text)}
+          colors={colors}
+          font={props.font}
+          size={14}
+          lineHeight={21}
+        />
       ) : null}
       {props.row.error ? (
         <View
