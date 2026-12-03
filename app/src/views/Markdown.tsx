@@ -3,7 +3,8 @@
 
 import { Image, Text, View } from "nsh";
 import { ICONS } from "../ui/icons";
-import { LABEL_SIZE, type ThemeColors } from "../lib/theme";
+import { LABEL_SIZE, SYNTAX_DARK, type SyntaxColors, type ThemeColors } from "../lib/theme";
+import { Backend } from "pi-gpui-native";
 
 /** How one run of text is drawn. */
 export interface Span {
@@ -107,11 +108,74 @@ function InlineText(props: {
   );
 }
 
+/** One colored run of a code block. */
+interface HighlightSpan {
+  start: number;
+  end: number;
+  color: string;
+}
+
+/** The colored ranges of a block, cached: a block re-drawn every frame is
+ * highlighted once, and once per change while it streams. */
+const highlightCache = new Map<string, HighlightSpan[]>();
+
+function highlightOf(code: string, language: string, syntax: SyntaxColors): HighlightSpan[] {
+  const key = `${language}\u0000${code}`;
+  const cached = highlightCache.get(key);
+  if (cached) return cached;
+  let spans: HighlightSpan[] = [];
+  try {
+    spans = JSON.parse(Backend.highlight(code, language, JSON.stringify(syntax)));
+  } catch {
+    spans = [];
+  }
+  if (highlightCache.size > 128) highlightCache.clear();
+  highlightCache.set(key, spans);
+  return spans;
+}
+
+/** A code block's text, one `<Text>` span per colored run. */
+function CodeText(props: {
+  text: string;
+  language?: string;
+  colors: ThemeColors;
+  syntax: SyntaxColors;
+  font: string;
+  size: number;
+}) {
+  const colors = props.colors;
+  const lineHeight = props.size * 1.5;
+  const base = { fontSize: props.size, lineHeight, fontFamily: props.font, color: colors.text };
+  // An unknown language, or a block too large, stays plain.
+  const spans = props.language ? highlightOf(props.text, props.language, props.syntax) : [];
+  if (spans.length === 0) {
+    return <Text style={base}>{props.text}</Text>;
+  }
+  const children: any[] = [];
+  let cursor = 0;
+  for (const span of spans) {
+    if (span.start > cursor) {
+      children.push(<Text style={base}>{props.text.slice(cursor, span.start)}</Text>);
+    }
+    children.push(
+      <Text style={{ ...base, color: span.color }}>
+        {props.text.slice(span.start, span.end)}
+      </Text>,
+    );
+    cursor = span.end;
+  }
+  if (cursor < props.text.length) {
+    children.push(<Text style={base}>{props.text.slice(cursor)}</Text>);
+  }
+  return <Text style={base}>{children}</Text>;
+}
+
 /** A fenced code block: its own surface, in the code font. */
 function CodeBlock(props: {
   text: string;
   language?: string;
   colors: ThemeColors;
+  syntax: SyntaxColors;
   font: string;
   size: number;
 }) {
@@ -132,16 +196,14 @@ function CodeBlock(props: {
         </View>
       ) : null}
       <View style={{ paddingHorizontal: 10, paddingVertical: 8 }}>
-        <Text
-          style={{
-            fontSize: props.size,
-            lineHeight: props.size * 1.5,
-            fontFamily: props.font,
-            color: colors.text,
-          }}
-        >
-          {props.text}
-        </Text>
+        <CodeText
+          text={props.text}
+          language={props.language}
+          colors={colors}
+          syntax={props.syntax}
+          font={props.font}
+          size={props.size}
+        />
       </View>
     </View>
   );
@@ -151,6 +213,7 @@ function CodeBlock(props: {
 function BlockView(props: {
   block: Block;
   colors: ThemeColors;
+  syntax: SyntaxColors;
   font: string;
   body: number;
   line: number;
@@ -201,6 +264,7 @@ function BlockView(props: {
             text={block.text}
             language={block.language}
             colors={colors}
+            syntax={props.syntax}
             font={props.font}
             size={Math.max(10, props.body - 2)}
           />
@@ -232,6 +296,7 @@ function BlockView(props: {
             <BlockView
               block={child}
               colors={colors}
+              syntax={props.syntax}
               font={props.font}
               body={props.body}
               line={props.line}
@@ -269,6 +334,7 @@ function BlockView(props: {
                   <BlockView
                     block={child}
                     colors={colors}
+                    syntax={props.syntax}
                     font={props.font}
                     body={props.body}
                     line={props.line}
@@ -342,6 +408,8 @@ export function Markdown(props: {
   font: string;
   size: number;
   lineHeight: number;
+  /** The code colors; the dark palette unless the theme says otherwise. */
+  syntax?: SyntaxColors;
 }) {
   return (
     <View style={{ flexDirection: "column" }}>
@@ -349,6 +417,7 @@ export function Markdown(props: {
         <BlockView
           block={block}
           colors={props.colors}
+          syntax={props.syntax ?? SYNTAX_DARK}
           font={props.font}
           body={props.size}
           line={props.lineHeight}

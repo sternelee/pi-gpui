@@ -25,6 +25,9 @@ base64 = "0.23.1"
 regex = "1"
 # Assistant answers are Markdown.
 pulldown-cmark = { version = "0.13.6", default-features = false }
+# Code blocks are highlighted with bat's syntax set, as the gpui build does.
+syntect = { version = "5.3.0", default-features = false, features = ["parsing", "regex-fancy"] }
+two-face = { version = "0.5.2", default-features = false, features = ["syntect-fancy"] }
 libc = "0.2"
 octet-agent = { git = "https://github.com/skaft-software/octet", tag = "v0.10.7" }
 octet-ai = { git = "https://github.com/skaft-software/octet", tag = "v0.10.7" }

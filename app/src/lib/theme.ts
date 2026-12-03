@@ -110,6 +110,52 @@ export const AYU_LIGHT: ThemeColors = {
   codeBlockBackground: "#f6f7f7",
 };
 
+/** The colors a code block draws with, one per scope group. */
+export interface SyntaxColors {
+  comment: string;
+  keyword: string;
+  string: string;
+  number: string;
+  function: string;
+  type: string;
+  constant: string;
+  operator: string;
+  punctuation?: string;
+  property: string;
+  tag: string;
+  attribute: string;
+}
+
+/** GitHub Dark, the palette the gpui build pairs with Ayu Dark. */
+export const SYNTAX_DARK: SyntaxColors = {
+  comment: "#8b949e",
+  keyword: "#ff7b72",
+  string: "#a5d6ff",
+  number: "#79c0ff",
+  function: "#d2a8ff",
+  type: "#ffa657",
+  constant: "#79c0ff",
+  operator: "#ff7b72",
+  property: "#79c0ff",
+  tag: "#7ee787",
+  attribute: "#79c0ff",
+};
+
+/** GitHub Light, paired with Ayu Light. */
+export const SYNTAX_LIGHT: SyntaxColors = {
+  comment: "#6e7781",
+  keyword: "#cf222e",
+  string: "#0a3069",
+  number: "#0550ae",
+  function: "#8250df",
+  type: "#953800",
+  constant: "#0550ae",
+  operator: "#cf222e",
+  property: "#0550ae",
+  tag: "#116329",
+  attribute: "#0550ae",
+};
+
 /** The semantic text and icon colors, as in Zed's `ui::Color`. */
 export type Color =
   | "default"

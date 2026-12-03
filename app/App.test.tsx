@@ -52,3 +52,12 @@ test("markdown draws every block kind", async () => {
   expect(texts).toContain("let x = 1;");
   expect(texts).toContain("Quoted.");
 });
+
+test("a code block is highlighted", async () => {
+  const app = await open("./src/views/Highlight.probe.tsx");
+  const texts = app.texts();
+  // The highlighter split the block into colored runs, not one plain string.
+  expect(texts).toContain("let");
+  expect(texts).toContain("const");
+  expect(texts).toContain("1");
+});

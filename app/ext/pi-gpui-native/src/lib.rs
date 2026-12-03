@@ -343,6 +343,51 @@ impl Backend {
         serde_json::Value::Array(rows).to_string()
     }
 
+    /// Colored ranges for a code block, or `[]` for an unknown language or a
+    /// block too large to highlight. `colors` is JSON: one hex string per
+    /// scope group.
+    pub fn highlight(code: String, language: String, colors: String) -> String {
+        let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&colors) else {
+            return "[]".to_owned();
+        };
+        let rgb = |key: &str, fallback: (u8, u8, u8)| -> (u8, u8, u8) {
+            parsed[key]
+                .as_str()
+                .and_then(parse_hex)
+                .unwrap_or(fallback)
+        };
+        let syntax = pi_core::highlight::SyntaxColors {
+            comment: rgb("comment", (139, 148, 158)),
+            keyword: rgb("keyword", (255, 123, 114)),
+            string: rgb("string", (165, 214, 255)),
+            number: rgb("number", (121, 192, 255)),
+            function: rgb("function", (210, 168, 255)),
+            r#type: rgb("type", (255, 166, 87)),
+            constant: rgb("constant", (121, 192, 255)),
+            operator: rgb("operator", (255, 123, 114)),
+            punctuation: parsed["punctuation"].as_str().and_then(parse_hex),
+            property: rgb("property", (121, 192, 255)),
+            tag: rgb("tag", (126, 231, 135)),
+            attribute: rgb("attribute", (121, 192, 255)),
+        };
+        let Some(spans) = pi_core::highlight::highlight(&code, Some(&language), &syntax) else {
+            return "[]".to_owned();
+        };
+        serde_json::Value::Array(
+            spans
+                .into_iter()
+                .map(|(range, (r, g, b))| {
+                    serde_json::json!({
+                        "start": range.start,
+                        "end": range.end,
+                        "color": format!("#{r:02x}{g:02x}{b:02x}"),
+                    })
+                })
+                .collect(),
+        )
+        .to_string()
+    }
+
     /// A message parsed as Markdown, as the tree the transcript walks: one
     /// node per block, each inline run carrying its style.
     pub fn markdown(source: String) -> String {
@@ -725,4 +770,14 @@ fn inline_json(inline: &pi_core::markdown::Inline) -> serde_json::Value {
             "link": style.link,
         })).collect::<Vec<_>>(),
     })
+}
+
+/// `#rrggbb` as three channels.
+fn parse_hex(text: &str) -> Option<(u8, u8, u8)> {
+    let hex = text.trim_start_matches('#');
+    if hex.len() < 6 {
+        return None;
+    }
+    let channel = |at: usize| u8::from_str_radix(&hex[at..at + 2], 16).ok();
+    Some((channel(0)?, channel(2)?, channel(4)?))
 }
