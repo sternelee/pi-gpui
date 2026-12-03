@@ -204,6 +204,16 @@ export interface OfficialBundle {
   installed: boolean;
 }
 
+/** A setting a plugin declares. */
+export interface PluginSetting {
+  key: string;
+  pluginId: string;
+  title: string;
+  description: string;
+  kind: { type: string; min?: number; max?: number; options?: string[] };
+  default: unknown;
+}
+
 export interface SettingsState {
   theme: string;
   uiFont: string;
@@ -218,6 +228,10 @@ export interface SettingsState {
   /** octet's installed bundles, and the ones it offers. */
   installedExtensions: ExtensionBundle[];
   officialExtensions: OfficialBundle[];
+  /** The settings the installed plugins declare. */
+  pluginSettings: PluginSetting[];
+  /** Manifests that could not be read. */
+  pluginErrors: string[];
 }
 
 export function SettingsPage(props: {
@@ -310,23 +324,64 @@ export function SettingsPage(props: {
           </>
         );
 
-      case "Plugins":
+      case "Plugins": {
+        const byPlugin = new Map<string, PluginSetting[]>();
+        for (const setting of state.pluginSettings) {
+          const list = byPlugin.get(setting.pluginId) ?? [];
+          list.push(setting);
+          byPlugin.set(setting.pluginId, list);
+        }
         return (
           <>
             <Group title="PLUGIN SETTINGS" colors={colors} />
-            <Row
-              title={
-                state.pluginCount === 0
-                  ? "No plugins installed"
-                  : `${state.pluginCount} plugin${state.pluginCount === 1 ? "" : "s"}`
-              }
-              description="Plugins add their own settings here."
-              colors={colors}
-            >
-              <Value text="" colors={colors} />
-            </Row>
+            {byPlugin.size === 0 ? (
+              <Row
+                title="No plugins installed"
+                description={`Plugins go in ${state.dataDirectory}/plugins, each a folder with a plugin.json.`}
+                colors={colors}
+              >
+                <Value text="" colors={colors} />
+              </Row>
+            ) : (
+              [...byPlugin.entries()].map(([pluginId, settings]) => (
+                <>
+                  <Group title={pluginId.toUpperCase()} colors={colors} />
+                  {settings.map((setting) => (
+                    <Row
+                      title={setting.title}
+                      description={setting.description || setting.key}
+                      colors={colors}
+                    >
+                      <Value
+                        text={
+                          setting.kind.type === "toggle"
+                            ? "On / off"
+                            : setting.kind.type === "choice"
+                              ? (setting.kind.options ?? []).join(" · ")
+                              : setting.kind.type === "number"
+                                ? `${setting.kind.min ?? 0}–${setting.kind.max ?? "∞"}`
+                                : "Text"
+                        }
+                        colors={colors}
+                      />
+                    </Row>
+                  ))}
+                </>
+              ))
+            )}
+            {state.pluginErrors.length > 0 ? (
+              <>
+                <Group title="NOT LOADED" colors={colors} />
+                {state.pluginErrors.map((error) => (
+                  <Row title="A plugin could not be read" description={error} colors={colors}>
+                    <Value text="" colors={colors} />
+                  </Row>
+                ))}
+              </>
+            ) : null}
           </>
         );
+      }
 
       case "Extensions":
         return (

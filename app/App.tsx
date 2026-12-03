@@ -5,7 +5,7 @@
 
 import { ErrorBoundary, keymap, mount, Picker, signal, Storage, Text, View } from "nsh";
 import { Window } from "nsh/desktop";
-import { Backend, Session } from "pi-gpui-native";
+import { Backend, Plugins, Session } from "pi-gpui-native";
 
 import { AYU_DARK, AYU_LIGHT, type ThemeColors } from "./src/lib/theme";
 import { TitleBar, type ChatStatus } from "./src/views/TitleBar";
@@ -162,6 +162,39 @@ function App() {
     codeFont: string;
     codeSize: number;
   };
+  // The plugins: what they declare, and the commands that asked to sit in the
+  // message field. The host starts a plugin on first use.
+  const plugins = new Plugins();
+  const pluginCatalog = signal<{
+    commands: {
+      id: string;
+      pluginId: string;
+      title: string;
+      icon: string;
+      keybinding?: string;
+      inComposer: boolean;
+    }[];
+    settings: {
+      key: string;
+      pluginId: string;
+      title: string;
+      description: string;
+      kind: { type: string; min?: number; max?: number; options?: string[] };
+      default: unknown;
+    }[];
+    errors: string[];
+  }>({ commands: [], settings: [], errors: [] });
+
+  const readPlugins = () => {
+    try {
+      pluginCatalog.set(JSON.parse(plugins.catalog()));
+    } catch {
+      pluginCatalog.set({ commands: [], settings: [], errors: [] });
+    }
+  };
+  readPlugins();
+  plugins.startStartup();
+
   const readExtensions = () => {
     try {
       const bundles = JSON.parse(Backend.extensions());
@@ -188,6 +221,8 @@ function App() {
     pluginCount: 0,
     installedExtensions: extensions().installed,
     officialExtensions: extensions().official,
+    pluginSettings: pluginCatalog().settings,
+    pluginErrors: pluginCatalog().errors,
   });
 
   // The docks: which are open, and which panel each shows.
@@ -783,6 +818,22 @@ function App() {
                 usageOpen: usageOpen(),
                 onToggleUsage: () => usageOpen.set(!usageOpen()),
                 models: models(),
+                pluginCommands: pluginCatalog()
+                  .commands.filter((command) => command.inComposer)
+                  .map((command) => ({
+                    id: command.id,
+                    title: command.title,
+                    icon: command.icon,
+                    active: false,
+                  })),
+                onRunPluginCommand: (id) => {
+                  const error = plugins.runCommand(
+                    id,
+                    workspaces()[0]?.path ?? "",
+                    activeSession() ?? "",
+                  );
+                  if (error) notice.set({ tone: "error", text: error });
+                },
                 pickerOpen: pickerOpen(),
                 onTogglePicker: () => pickerOpen.set(!pickerOpen()),
                 onPickModel: (id) => {

@@ -2,10 +2,11 @@
 // compact), and the actions at its end. Matches `render_composer` in
 // `src/chat.rs` and the field's own metrics in `src/text_input.rs`.
 
-import { Scroll, Text, View } from "nsh";
+import { Image, Scroll, Text, View } from "nsh";
 import { Icon, Spinner } from "../ui/icons";
 import { IconButton } from "../ui/primitives";
 import { LABEL_SIZE, type ThemeColors } from "../lib/theme";
+import { ICONS } from "../ui/icons";
 import { CONTENT_MAX_WIDTH } from "./ChatRows";
 
 /** The line height of the field, as `LINE_HEIGHT` in `src/text_input.rs`. */
@@ -255,6 +256,9 @@ export function Composer(props: {
   usageOpen: boolean;
   onToggleUsage: () => void;
   models: { id: string; name: string; provider: string }[];
+  /** The plugin commands that asked to sit in the message field. */
+  pluginCommands: { id: string; title: string; icon: string; active: boolean }[];
+  onRunPluginCommand: (id: string) => void;
   pickerOpen: boolean;
   onTogglePicker: () => void;
   onPickModel: (id: string) => void;
@@ -385,6 +389,29 @@ export function Composer(props: {
             </View>
 
             <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+              {props.pluginCommands.map((command) => (
+                <View
+                  style={{
+                    height: 22,
+                    paddingHorizontal: 6,
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 4,
+                    borderRadius: 5,
+                    cursor: "pointer",
+                    backgroundColor: command.active ? colors.errorBackground : "transparent",
+                    borderWidth: command.active ? 1 : 0,
+                    borderColor: colors.error,
+                  }}
+                  onPress={() => props.onRunPluginCommand(command.id)}
+                >
+                  <Image
+                    src={ICONS.Tool}
+                    style={{ width: 12, height: 12, tintColor: colors.iconMuted }}
+                  />
+                  <Text style={{ fontSize: 11, color: colors.textMuted }}>{command.title}</Text>
+                </View>
+              ))}
               {props.running ? (
                 <IconButton
                   icon={<Icon name="Stop" colors={colors} size="xsmall" />}

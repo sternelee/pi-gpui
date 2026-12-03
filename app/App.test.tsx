@@ -75,7 +75,6 @@ test("the file tree carries git's marks and line counts", async () => {
   const texts = app.texts();
   expect(texts).toContain("app|modified");
   expect(texts).toContain("crates|modified");
-  // Every untracked file counts all of its lines as added.
   const untracked = texts.find((text) => text.startsWith("untracked:"));
   const count = Number(untracked?.split(":")[1] ?? "0");
   expect(texts.filter((text) => text.includes("|+") && !text.startsWith("root")).length).toBe(
@@ -86,13 +85,25 @@ test("the file tree carries git's marks and line counts", async () => {
 test("the session tree draws its branches", async () => {
   const app = await open("./src/views/SessionTree.probe.tsx");
   const texts = app.texts();
-  // Five visible entries, one of them the current position.
   expect(texts).toContain("lines:5");
   expect(texts).toContain("current:1");
-  // The fork: one branch continues past it, the other turns the corner.
   expect(texts).toContain("forks:1");
   expect(texts.some((text) => text.startsWith("assistant|tee|"))).toBe(true);
   expect(texts.some((text) => text.startsWith("assistant|corner|a|"))).toBe(true);
-  // The active path runs from the question to the current answer.
   expect(texts).toContain("user||a|What is a monad?");
+});
+
+test("a plugin is found, read, and answers a command", async () => {
+  const app = await open("./src/views/Plugins.probe.tsx");
+  const texts = app.texts();
+  // The manifest's command and its two settings are read without starting it.
+  expect(texts).toContain("commands:1");
+  expect(texts).toContain("settings:2");
+  expect(texts).toContain("errors:0");
+  expect(texts).toContain("hello.greet|Say hello|composer");
+  expect(texts).toContain("hello.greeting|Greeting|text");
+  expect(texts).toContain("hello.loud|Loud|toggle");
+  // The command starts the process, which answers over stdio.
+  expect(texts).toContain("run:ok");
+  expect(texts).toContain("reply:said hello");
 });

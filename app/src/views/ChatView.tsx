@@ -58,6 +58,8 @@ export function ChatView(props: {
     usageOpen: boolean;
     onToggleUsage: () => void;
     models: { id: string; name: string; provider: string }[];
+    pluginCommands: { id: string; title: string; icon: string; active: boolean }[];
+    onRunPluginCommand: (id: string) => void;
     pickerOpen: boolean;
     onTogglePicker: () => void;
     onPickModel: (id: string) => void;

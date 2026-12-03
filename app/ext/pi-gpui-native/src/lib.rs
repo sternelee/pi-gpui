@@ -11,7 +11,10 @@ use pi_core::octet::history::{Part, Role, Value_};
 /// What the nshm exports to TSX.
 #[native_module("pi-gpui-native")]
 fn native(registry: &mut Registry) {
-    registry.module::<Backend>().class::<Session>();
+    registry
+        .module::<Backend>()
+        .class::<Session>()
+        .class::<Plugins>();
 }
 
 /// The backend, as TSX sees it.
@@ -557,6 +560,128 @@ impl Backend {
             })
             .collect();
         serde_json::Value::Array(rows).to_string()
+    }
+}
+
+/// The app's plugins: what they declare, and the processes behind them.
+///
+/// A plugin starts on first use and speaks JSON lines over stdio. Nothing here
+/// blocks: `drain` reads what arrived since the last call.
+#[class]
+pub struct Plugins {
+    host: std::sync::Mutex<pi_core::plugins::Host>,
+}
+
+#[class]
+impl Plugins {
+    /// Reads every manifest, without starting anything.
+    pub fn new() -> Self {
+        Plugins {
+            host: std::sync::Mutex::new(pi_core::plugins::Host::discover()),
+        }
+    }
+
+    /// What the plugins declare: commands, settings, and the manifests that
+    /// could not be read.
+    pub fn catalog(&self) -> String {
+        let host = self.host.lock().unwrap();
+        let commands: Vec<serde_json::Value> = host
+            .commands()
+            .into_iter()
+            .map(|command| {
+                serde_json::json!({
+                    "id": command.id,
+                    "pluginId": command.plugin_id,
+                    "title": command.title,
+                    "icon": command.icon,
+                    "keybinding": command.keybinding,
+                    "inComposer": command.in_composer,
+                })
+            })
+            .collect();
+        let settings: Vec<serde_json::Value> = host
+            .settings()
+            .into_iter()
+            .map(|setting| {
+                serde_json::json!({
+                    "key": setting.key,
+                    "pluginId": setting.plugin_id,
+                    "title": setting.title,
+                    "description": setting.description,
+                    "kind": match setting.kind {
+                        pi_core::plugins::SettingKind::Text => serde_json::json!({ "type": "text" }),
+                        pi_core::plugins::SettingKind::Number { min, max } => {
+                            serde_json::json!({ "type": "number", "min": min, "max": max })
+                        }
+                        pi_core::plugins::SettingKind::Toggle => serde_json::json!({ "type": "toggle" }),
+                        pi_core::plugins::SettingKind::Choice(options) => {
+                            serde_json::json!({ "type": "choice", "options": options })
+                        }
+                    },
+                    "default": setting.default,
+                })
+            })
+            .collect();
+        serde_json::json!({
+            "commands": commands,
+            "settings": settings,
+            "errors": host.errors(),
+        })
+        .to_string()
+    }
+
+    /// Runs a command a plugin declared, starting the plugin if needed.
+    pub fn run_command(
+        &self,
+        command: String,
+        workspace: String,
+        session: String,
+    ) -> String {
+        let mut host = self.host.lock().unwrap();
+        let workspace = (!workspace.is_empty()).then_some(workspace);
+        let session = (!session.is_empty()).then_some(session);
+        match host.run_command(&command, workspace, session) {
+            Ok(()) => String::new(),
+            Err(error) => error,
+        }
+    }
+
+    /// Starts the plugins that asked to start with the app.
+    pub fn start_startup(&self) {
+        self.host.lock().unwrap().start_startup_plugins();
+    }
+
+    /// What the plugins said since the last call, as JSON: `record`,
+    /// `malformed` and `exited` events.
+    pub fn drain(&self) -> String {
+        let mut host = self.host.lock().unwrap();
+        let events: Vec<serde_json::Value> = host
+            .drain()
+            .into_iter()
+            .map(|event| match event {
+                pi_core::plugins::Event::Record { plugin_id, message } => serde_json::json!({
+                    "kind": "record",
+                    "pluginId": plugin_id,
+                    "message": message,
+                }),
+                pi_core::plugins::Event::Malformed { plugin_id, line } => serde_json::json!({
+                    "kind": "malformed",
+                    "pluginId": plugin_id,
+                    "line": line,
+                }),
+                pi_core::plugins::Event::Exited {
+                    plugin_id,
+                    status,
+                    stderr_tail,
+                } => serde_json::json!({
+                    "kind": "exited",
+                    "pluginId": plugin_id,
+                    "status": status,
+                    "stderr": stderr_tail,
+                }),
+            })
+            .collect();
+        serde_json::Value::Array(events).to_string()
     }
 }
 
