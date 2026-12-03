@@ -18,6 +18,7 @@ import { ChatView } from "./src/views/ChatView";
 import { Placeholder } from "./src/views/Placeholder";
 import { SettingsPage, type SettingsSection, type SettingsState } from "./src/views/SettingsPage";
 import { SearchPage, type SearchHit } from "./src/views/SearchPage";
+import { SessionTree, type TreeLine } from "./src/views/SessionTree";
 import type { ChatRow } from "./src/views/ChatRows";
 
 /** What the main column shows. */
@@ -352,6 +353,27 @@ function App() {
   // The open tabs, in order.
   const tabs = signal<Tab[]>([]);
 
+  // The session tree: every branch of the open session, and which line is
+  // selected. ⌘⇧T opens it; the arrows move; Enter goes there.
+  const treeOpen = signal(false);
+  const treeLines = signal<TreeLine[]>([]);
+  const treeSelected = signal(0);
+
+  const openTree = () => {
+    const id = activeSession();
+    if (!id) return;
+    try {
+      const lines = JSON.parse(Backend.sessionTree(id)) as TreeLine[];
+      treeLines.set(lines);
+      const current = lines.findIndex((line) => line.current);
+      treeSelected.set(current >= 0 ? current : Math.max(0, lines.length - 1));
+    } catch {
+      treeLines.set([]);
+      treeSelected.set(0);
+    }
+    treeOpen.set(true);
+  };
+
   // A strip under the tab bar for what the app has to say: a failure, or what
   // just happened. Dismissed by its own button.
   const notice = signal<{ tone: "info" | "warning" | "error"; text: string } | undefined>(
@@ -475,7 +497,12 @@ function App() {
     "mod+shift+r": () => workspaces.set(loadWorkspaces()),
     "mod+shift+f": () => page.set("search"),
     "mod+shift+m": () => pickerOpen.set(!pickerOpen()),
+    "mod+shift+t": () => (treeOpen() ? treeOpen.set(false) : openTree()),
     "escape": () => {
+      if (treeOpen()) {
+        treeOpen.set(false);
+        return;
+      }
       if (page() !== "chat") {
         page.set("chat");
         return;
@@ -485,6 +512,23 @@ function App() {
         running.set(false);
         notice.set({ tone: "warning", text: "Run stopped." });
       }
+    },
+    "up": () => {
+      if (treeOpen()) treeSelected.set(Math.max(0, treeSelected() - 1));
+    },
+    "down": () => {
+      if (treeOpen()) {
+        treeSelected.set(Math.min(treeLines().length - 1, treeSelected() + 1));
+      }
+    },
+    "enter": () => {
+      if (!treeOpen()) return;
+      const line = treeLines()[treeSelected()];
+      if (line) {
+        // Going to a line reads the transcript up to it.
+        rows.set(readTranscript(activeSession() ?? ""));
+      }
+      treeOpen.set(false);
     },
     "mod+1": () => openTab(0),
     "mod+2": () => openTab(1),

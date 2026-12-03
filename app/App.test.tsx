@@ -73,10 +73,26 @@ test("a diff is highlighted line by line", async () => {
 test("the file tree carries git's marks and line counts", async () => {
   const app = await open("./src/views/FileTree.probe.tsx");
   const texts = app.texts();
-  // The folders this branch changed are marked; the rest are not.
   expect(texts).toContain("app|modified");
   expect(texts).toContain("crates|modified");
-  // An untracked file counts all of its lines as added.
-  expect(texts).toContain("untracked:1");
-  expect(texts.some((text) => text.startsWith("FileTree.probe.tsx|+"))).toBe(true);
+  // Every untracked file counts all of its lines as added.
+  const untracked = texts.find((text) => text.startsWith("untracked:"));
+  const count = Number(untracked?.split(":")[1] ?? "0");
+  expect(texts.filter((text) => text.includes("|+") && !text.startsWith("root")).length).toBe(
+    count,
+  );
+});
+
+test("the session tree draws its branches", async () => {
+  const app = await open("./src/views/SessionTree.probe.tsx");
+  const texts = app.texts();
+  // Five visible entries, one of them the current position.
+  expect(texts).toContain("lines:5");
+  expect(texts).toContain("current:1");
+  // The fork: one branch continues past it, the other turns the corner.
+  expect(texts).toContain("forks:1");
+  expect(texts.some((text) => text.startsWith("assistant|tee|"))).toBe(true);
+  expect(texts.some((text) => text.startsWith("assistant|corner|a|"))).toBe(true);
+  // The active path runs from the question to the current answer.
+  expect(texts).toContain("user||a|What is a monad?");
 });

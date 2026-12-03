@@ -421,6 +421,49 @@ impl Backend {
         serde_json::Value::Array(rows).to_string()
     }
 
+    /// A session's tree, flattened into lines: each entry's kind, its text,
+    /// the connectors to its left, and whether it is on the active path.
+    pub fn session_tree(path: String) -> String {
+        let Ok(view) = pi_core::octet::history::read(Path::new(&path)) else {
+            return "[]".to_owned();
+        };
+        let (lines, current) = pi_core::tree::from_session(
+            &view.entries,
+            &view.labels,
+            view.head.as_deref(),
+        );
+        serde_json::Value::Array(
+            lines
+                .into_iter()
+                .enumerate()
+                .map(|(index, line)| {
+                    serde_json::json!({
+                        "id": line.id,
+                        "parent": line.parent,
+                        "kind": match line.kind {
+                            pi_core::tree::NodeKind::User => "user",
+                            pi_core::tree::NodeKind::Assistant => "assistant",
+                            pi_core::tree::NodeKind::Compaction => "compaction",
+                            pi_core::tree::NodeKind::BranchSummary => "branchSummary",
+                        },
+                        "text": line.text,
+                        "gutter": line.gutter.iter().map(|gutter| match gutter {
+                            pi_core::tree::Gutter::Pipe => "pipe",
+                            pi_core::tree::Gutter::Blank => "blank",
+                            pi_core::tree::Gutter::Tee => "tee",
+                            pi_core::tree::Gutter::Corner => "corner",
+                        }).collect::<Vec<_>>(),
+                        "active": line.active,
+                        "current": line.current,
+                        "label": line.label,
+                        "index": index,
+                    })
+                })
+                .collect(),
+        )
+        .to_string()
+    }
+
     /// Colored ranges for a code block, or `[]` for an unknown language or a
     /// block too large to highlight. `colors` is JSON: one hex string per
     /// scope group.

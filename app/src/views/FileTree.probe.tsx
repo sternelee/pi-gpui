@@ -31,7 +31,7 @@ function Probe() {
         <Text>{`${entry.name}|${entry.status}`}</Text>
       ))}
       <Text>{`untracked:${untracked.length}`}</Text>
-      {untracked.slice(0, 3).map((entry) => (
+      {untracked.map((entry) => (
         <Text>{`${entry.name}|+${entry.additions}`}</Text>
       ))}
     </View>
