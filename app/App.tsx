@@ -24,10 +24,21 @@ import {
   type FormAnswer,
   type Prompt as PluginPrompt,
 } from "./src/views/PluginPrompt";
-import type { ChatRow } from "./src/views/ChatRows";
+import type { ChatRow, SessionLink } from "./src/views/ChatRows";
 
 /** What the main column shows. */
 type Page = "chat" | "settings" | "search";
+
+/** The sessions a tool call points at, as the backend checked them. */
+function linksOf(name: string, args: unknown, details: unknown): SessionLink[] {
+  try {
+    return JSON.parse(
+      Backend.sessionLinks(name, JSON.stringify(args), JSON.stringify(details)),
+    );
+  } catch {
+    return [];
+  }
+}
 
 /** One octet event, folded into the transcript. */
 function applyEvent(rows: ChatRow[], event: any): ChatRow[] {
@@ -66,6 +77,7 @@ function applyEvent(rows: ChatRow[], event: any): ChatRow[] {
             status: event.failed ? "failed" : "done",
             output: event.output ?? "",
             timing: event.duration ? `${Math.round(event.duration / 100) / 10} s` : undefined,
+            links: linksOf(row.name, event.args ?? {}, event.details ?? {}),
           } as ChatRow;
           break;
         }
@@ -806,6 +818,20 @@ function App() {
               backend="octet"
               wide={false}
               sessionId={activeSession()}
+              onOpenLink={(link) => {
+                if (link.state.kind !== "session") {
+                  notice.set({
+                    tone: "warning",
+                    text: link.state.kind === "unavailable" ? link.state.long : "Still checking.",
+                  });
+                  return;
+                }
+                activeSession.set(link.file);
+                page.set("chat");
+                rows.set(readTranscript(link.file));
+                const workspace = link.state.workspace;
+                if (workspace) loadDock(workspace);
+              }}
               onAnswerApproval={(id, approved) => {
                 live.current?.respond(id, approved);
                 rows.set(

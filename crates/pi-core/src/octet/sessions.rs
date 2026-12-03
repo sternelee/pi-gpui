@@ -173,15 +173,30 @@ pub fn trash(path: &Path) -> std::io::Result<PathBuf> {
 }
 
 
-/// The workspace a session file belongs to, from its header's `cwd`.
-pub fn workspace_of(path: &Path) -> Option<PathBuf> {
-    let file = std::fs::File::open(path).ok()?;
-    let mut reader = std::io::BufReader::new(file);
-    let mut line = String::new();
-    std::io::BufRead::read_line(&mut reader, &mut line).ok()?;
-    let record: Value = serde_json::from_str(&line).ok()?;
-    let cwd = record.get("header")?.get("cwd")?.as_str()?;
-    Some(PathBuf::from(cwd))
+/// The workspace a session file belongs to.
+///
+/// octet names a workspace's folder by a hash of its path and records nothing
+/// inside the files, so a file alone cannot name its project. `known` is the
+/// list to try: the first project whose key matches the file's folder wins.
+pub fn workspace_of(path: &Path, known: &[PathBuf]) -> Option<PathBuf> {
+    let folder = path.parent()?.file_name()?.to_string_lossy().into_owned();
+    known
+        .iter()
+        .find(|workspace| workspace_key(workspace) == folder)
+        .cloned()
+}
+
+/// The workspace folders octet holds sessions for, named by hashing the
+/// projects the app knows. A folder whose project is not in `known` is left
+/// out: its hash cannot be reversed.
+pub fn workspaces_among(known: &[PathBuf]) -> Vec<(PathBuf, PathBuf)> {
+    let root = root();
+    known
+        .iter()
+        .map(|workspace| (workspace.clone(), workspace_dir(workspace)))
+        .filter(|(_, directory)| directory.is_dir())
+        .filter(|(_, directory)| directory != &root)
+        .collect()
 }
 
 /// Every session in one workspace directory, newest first. The directory name

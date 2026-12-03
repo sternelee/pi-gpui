@@ -35,6 +35,16 @@ export interface AssistantRow {
   thinking: string[];
 }
 
+/** A session a tool call points at. */
+export interface SessionLink {
+  file: string;
+  label?: string;
+  state:
+    | { kind: "session"; workspace: string; title: string }
+    | { kind: "unavailable"; short: string; long: string }
+    | { kind: "checking" };
+}
+
 export interface ToolRow {
   kind: "tool";
   name: string;
@@ -44,6 +54,8 @@ export interface ToolRow {
   /** "1.2 s", or "3 s" while running. */
   timing?: string;
   expanded: boolean;
+  /** Other sessions this call points at. */
+  links?: SessionLink[];
 }
 
 export interface NoticeRow {
@@ -197,7 +209,12 @@ function AssistantRowView(props: { row: AssistantRow; colors: ThemeColors; font:
 }
 
 /** A tool call: its status, its name, what it ran on, and its output. */
-function ToolRowView(props: { row: ToolRow; colors: ThemeColors; font: string }) {
+function ToolRowView(props: {
+  row: ToolRow;
+  colors: ThemeColors;
+  font: string;
+  onOpenLink?: (link: SessionLink) => void;
+}) {
   const colors = props.colors;
   const row = props.row;
   const status =
@@ -256,6 +273,50 @@ function ToolRowView(props: { row: ToolRow; colors: ThemeColors; font: string })
           color="muted"
         />
       </View>
+      {row.links && row.links.length > 0 ? (
+        <View
+          style={{
+            flexDirection: "row",
+            flexWrap: "wrap",
+            gap: 6,
+            paddingHorizontal: 8,
+            paddingVertical: 6,
+            borderTopWidth: 1,
+            borderTopColor: colors.borderVariant,
+          }}
+        >
+          {row.links.map((link) => {
+            const openable = link.state.kind === "session";
+            return (
+              <View
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 4,
+                  height: 20,
+                  paddingHorizontal: 6,
+                  borderRadius: 4,
+                  borderWidth: 1,
+                  borderColor: colors.border,
+                  cursor: openable ? "pointer" : "not-allowed",
+                  opacity: openable ? 1 : 0.6,
+                }}
+                onPress={() => props.onOpenLink?.(link)}
+              >
+                <Icon
+                  name={openable ? "Message" : "Warning"}
+                  colors={colors}
+                  size="xsmall"
+                  color={openable ? "accent" : "placeholder"}
+                />
+                <Text style={{ fontSize: 11, color: openable ? colors.textAccent : colors.textPlaceholder }}>
+                  {link.label ?? (link.state.kind === "session" ? link.state.title : link.state.kind === "unavailable" ? link.state.short : "checking")}
+                </Text>
+              </View>
+            );
+          })}
+        </View>
+      ) : null}
       {row.expanded && row.output.length > 0 ? (
         <View
           style={{
@@ -415,6 +476,7 @@ export function ChatRowView(props: {
   wide: boolean;
   onToggleTool: () => void;
   onAnswerApproval: (id: string, approved: boolean) => void;
+  onOpenLink?: (link: SessionLink) => void;
 }) {
   const colors = props.colors;
   const content = (() => {
@@ -424,7 +486,14 @@ export function ChatRowView(props: {
       case "assistant":
         return <AssistantRowView row={props.row} colors={colors} font={props.font} />;
       case "tool":
-        return <ToolRowView row={props.row} colors={colors} font={props.font} />;
+        return (
+          <ToolRowView
+            row={props.row}
+            colors={colors}
+            font={props.font}
+            onOpenLink={props.onOpenLink}
+          />
+        );
       case "notice":
         return <NoticeRowView row={props.row} colors={colors} />;
       case "summary":

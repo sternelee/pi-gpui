@@ -42,6 +42,7 @@ export function ChatView(props: {
   sessionId?: string;
   onToggleRow: (index: number) => void;
   onAnswerApproval: (id: string, approved: boolean) => void;
+  onOpenLink: (link: import("./ChatRows").SessionLink) => void;
   composer: {
     text: string;
     placeholder: string;
@@ -94,6 +95,7 @@ export function ChatView(props: {
                 wide={props.wide}
                 onToggleTool={() => props.onToggleRow(index)}
                 onAnswerApproval={props.onAnswerApproval}
+                onOpenLink={props.onOpenLink}
               />
             ))}
           </Scroll>

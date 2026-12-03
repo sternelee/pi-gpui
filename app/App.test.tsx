@@ -96,7 +96,6 @@ test("the session tree draws its branches", async () => {
 test("a plugin is found, read, and answers a command", async () => {
   const app = await open("./src/views/Plugins.probe.tsx");
   const texts = app.texts();
-  // The hello plugin's own command and settings are read without starting it.
   expect(texts).toContain("errors:0");
   expect(texts).toContain("hello.greet|Say hello|composer");
   expect(texts).toContain("hello.greeting|Greeting|text");
@@ -108,14 +107,22 @@ test("a plugin is found, read, and answers a command", async () => {
 test("a plugin asks, and the answer goes back", async () => {
   const app = await open("./src/views/Prompt.probe.tsx");
   const texts = app.texts();
-  // A masked field: its title, its secret flag and its own submit label.
   expect(texts).toContain("secret:API key|masked|Save");
   expect(texts).toContain("secretAnswer:ok");
   expect(texts).toContain("secretReply:secret received");
-  // A form: two questions, one with options, one that takes text.
   expect(texts).toContain("form:2");
   expect(texts).toContain("env|Which environment?|Staging,Production");
   expect(texts).toContain("note|Anything to add?|");
   expect(texts).toContain("formAnswer:ok");
   expect(texts).toContain("formReply:form received");
+});
+
+test("a tool call's session link is checked", async () => {
+  const app = await open("./src/views/Links.probe.tsx");
+  const texts = app.texts();
+  // A real session of a listed project opens, with its own title.
+  expect(texts).toContain("links:1");
+  expect(texts).toContain("the subagent|session|hi");
+  // A file that is not there says so.
+  expect(texts).toContain("missing:unavailable|file not found");
 });

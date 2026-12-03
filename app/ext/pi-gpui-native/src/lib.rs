@@ -47,35 +47,52 @@ impl Backend {
         pi_core::octet::sessions::root().display().to_string()
     }
 
-    /// Every workspace octet has sessions for, newest first.
+    /// Every project octet has sessions for, newest first.
+    ///
+    /// octet names a workspace's folder by a hash of its path, so the projects
+    /// come from the app's own state file: each is hashed and its folder read.
     pub fn workspaces() -> String {
-        let root = pi_core::octet::sessions::root();
-        let Ok(entries) = std::fs::read_dir(&root) else {
-            return "[]".to_owned();
-        };
-        let mut rows: Vec<serde_json::Value> = entries
-            .flatten()
-            .filter(|entry| entry.path().is_dir())
-            .filter_map(|entry| {
-                let sessions = pi_core::octet::sessions::list_in(&entry.path());
-                let first = sessions.first()?;
-                let path = pi_core::octet::sessions::workspace_of(&first.path)?
-                    .display()
-                    .to_string();
-                let name = Path::new(&path)
+        let mut rows: Vec<serde_json::Value> = pi_core::octet::sessions::workspaces_among(
+            &known_projects(),
+        )
+        .into_iter()
+        .filter_map(|(workspace, directory)| {
+            let sessions = pi_core::octet::sessions::list_in(&directory);
+            let first = sessions.first()?;
+            Some(serde_json::json!({
+                "path": workspace.display().to_string(),
+                "name": workspace
                     .file_name()
                     .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| path.clone());
-                Some(serde_json::json!({
-                    "path": path,
-                    "name": name,
-                    "sessions": sessions.len(),
-                    "updated": first.updated_unix_ms.unwrap_or(0),
-                }))
-            })
-            .collect();
+                    .unwrap_or_else(|| workspace.display().to_string()),
+                "sessions": sessions.len(),
+                "updated": first.updated_unix_ms.unwrap_or(0),
+            }))
+        })
+        .collect();
         rows.sort_by_key(|row| std::cmp::Reverse(row["updated"].as_u64().unwrap_or(0)));
         serde_json::Value::Array(rows).to_string()
+    }
+
+    /// Adds a project to the app's list, so its sessions show up.
+    pub fn add_project(path: String) -> bool {
+        let mut projects = known_projects();
+        let path = PathBuf::from(path);
+        if projects.contains(&path) {
+            return true;
+        }
+        projects.push(path);
+        save_projects(&projects)
+    }
+
+    /// Drops a project from the app's list. Its session files are left alone.
+    pub fn remove_project(path: String) -> bool {
+        let path = PathBuf::from(path);
+        let projects: Vec<PathBuf> = known_projects()
+            .into_iter()
+            .filter(|project| project != &path)
+            .collect();
+        save_projects(&projects)
     }
 
     /// The sessions of a workspace, newest first.
@@ -542,6 +559,43 @@ impl Backend {
             other => return format!("unknown action: {other}"),
         };
         run(&action).text()
+    }
+
+    /// The sessions a tool call points at: the result's own
+    /// `details.piGpui.sessionLinks`, then the fields plugins declared.
+    /// Each is checked, so a link says whether it can open.
+    pub fn session_links(tool: String, args: String, details: String) -> String {
+        let rules: Vec<pi_core::session_links::SessionLinkRule> = plugins_rules();
+        let args: serde_json::Value = serde_json::from_str(&args).unwrap_or_default();
+        let details: serde_json::Value = serde_json::from_str(&details).unwrap_or_default();
+        let known = known_projects();
+        let rows: Vec<serde_json::Value> =
+            pi_core::session_links::collect(&rules, &tool, &args, &details)
+                .into_iter()
+                .map(|link| {
+                    let state = pi_core::session_links::inspect(&link.file, &known);
+                    serde_json::json!({
+                        "file": link.file.display().to_string(),
+                        "label": link.label,
+                        "state": match state {
+                            pi_core::session_links::LinkState::Session { workspace, title } => {
+                                serde_json::json!({
+                                    "kind": "session",
+                                    "workspace": workspace.display().to_string(),
+                                    "title": title,
+                                })
+                            }
+                            pi_core::session_links::LinkState::Unavailable { short, long } => {
+                                serde_json::json!({ "kind": "unavailable", "short": short, "long": long })
+                            }
+                            pi_core::session_links::LinkState::Checking => {
+                                serde_json::json!({ "kind": "checking" })
+                            }
+                        },
+                    })
+                })
+                .collect();
+        serde_json::Value::Array(rows).to_string()
     }
 
     /// The models octet's catalog offers: id, name, and the provider's label.
@@ -1121,4 +1175,56 @@ fn syntax_colors(colors: &str) -> pi_core::highlight::SyntaxColors {
         tag: rgb("tag", (126, 231, 135)),
         attribute: rgb("attribute", (121, 192, 255)),
     }
+}
+
+/// The projects the app knows, from its own state file (the one the gpui build
+/// writes), so both front ends see the same sidebar.
+fn known_projects() -> Vec<PathBuf> {
+    let Some(path) = pi_core::sessions::app_data_directory().map(|dir| dir.join("state.json"))
+    else {
+        return Vec::new();
+    };
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let Ok(state) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return Vec::new();
+    };
+    state["workspaces"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry["path"].as_str())
+        .map(PathBuf::from)
+        .collect()
+}
+
+/// Writes the project list back, keeping everything else in the state file.
+fn save_projects(projects: &[PathBuf]) -> bool {
+    let Some(path) = pi_core::sessions::app_data_directory().map(|dir| dir.join("state.json"))
+    else {
+        return false;
+    };
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|_| "{}".to_owned());
+    let mut state: serde_json::Value = serde_json::from_str(&text).unwrap_or_else(|_| {
+        serde_json::json!({})
+    });
+    state["workspaces"] = serde_json::Value::Array(
+        projects
+            .iter()
+            .map(|project| serde_json::json!({ "path": project.display().to_string() }))
+            .collect(),
+    );
+    std::fs::write(&path, state.to_string()).is_ok()
+}
+
+/// The session-link rules the installed plugins declare.
+fn plugins_rules() -> Vec<pi_core::session_links::SessionLinkRule> {
+    let mut rules = Vec::new();
+    for found in pi_core::plugins::discover() {
+        if let Ok(manifest) = found.manifest {
+            rules.extend(manifest.session_links);
+        }
+    }
+    rules
 }

@@ -37,15 +37,6 @@ pub struct ToolView {
     pub aspect: f32,
 }
 
-/// Where a tool call names another session, so the transcript can open it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SessionLinkRule {
-    pub tool: String,
-    /// `args.<field>` or `details.<field>`.
-    pub field: String,
-    pub label: Option<String>,
-}
-
 /// A setting a plugin declares, shown on the Settings page.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PluginSetting {
@@ -83,7 +74,7 @@ pub struct Manifest {
     pub tool_events: Vec<String>,
     /// Extension files the app loads into every agent it starts.
     pub pi_extensions: Vec<PathBuf>,
-    pub session_links: Vec<SessionLinkRule>,
+    pub session_links: Vec<crate::session_links::SessionLinkRule>,
     /// `"activation": "startup"`: started with the app, not on first use.
     pub startup: bool,
     /// `"permissions": ["sessions"]`.
@@ -262,7 +253,7 @@ pub fn parse_manifest(directory: &Path) -> Result<Manifest, String> {
                     .to_string(),
             );
         };
-        session_links.push(SessionLinkRule {
+        session_links.push(crate::session_links::SessionLinkRule {
             tool: tool.to_string(),
             field: field.to_string(),
             label: link["label"].as_str().map(str::to_string),
