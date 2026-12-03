@@ -1,7 +1,10 @@
 //! Git's changes, parsed: what the Changes panel draws. No UI here, so both
 //! front ends read the same diff.
 
+use std::ops::Range;
 use std::path::PathBuf;
+
+use crate::highlight::{Rgb, SyntaxColors};
 
 /// Lines drawn per file; the rest is summarized. Keeps a huge generated
 /// file from building thousands of elements.
@@ -142,6 +145,74 @@ pub fn parse_diff(output: &str) -> Vec<FileDiff> {
 }
 
 /// Syntax colors for each diff line, as ranges within the line's text. The
+/// Syntax colors for each diff line, as ranges within the line's text. The
+/// new side (context and added lines) and the old side (context and removed
+/// lines) are highlighted as two continuous texts, so strings and comments
+/// that span lines keep their colors. Hunk headers stay plain.
+pub fn line_highlights(
+    path: &str,
+    lines: &[DiffLine],
+    texts: &[String],
+    colors: &SyntaxColors,
+) -> Vec<Vec<(Range<usize>, Rgb)>> {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let language = name
+        .rsplit_once('.')
+        .map_or(name, |(_, extension)| extension);
+    let mut new_side = String::new();
+    let mut old_side = String::new();
+    // For each line: which side it is read from, and where it starts there.
+    let mut places = Vec::with_capacity(lines.len());
+    for (line, text) in lines.iter().zip(texts) {
+        let place = match line.kind {
+            LineKind::Hunk => None,
+            LineKind::Context => {
+                old_side.push_str(text);
+                old_side.push('\n');
+                Some((true, push_line(&mut new_side, text)))
+            }
+            LineKind::Added => Some((true, push_line(&mut new_side, text))),
+            LineKind::Removed => Some((false, push_line(&mut old_side, text))),
+        };
+        places.push(place);
+    }
+    let new_spans = crate::highlight::highlight(&new_side, Some(language), colors);
+    let old_spans = crate::highlight::highlight(&old_side, Some(language), colors);
+    places
+        .into_iter()
+        .zip(texts)
+        .map(|(place, text)| {
+            let Some((new, start)) = place else {
+                return Vec::new();
+            };
+            let Some(spans) = (if new { &new_spans } else { &old_spans }) else {
+                return Vec::new();
+            };
+            let end = start + text.len();
+            let first = spans.partition_point(|(range, _)| range.end <= start);
+            spans[first..]
+                .iter()
+                .take_while(|(range, _)| range.start < end)
+                .map(|(range, color)| {
+                    (
+                        range.start.max(start) - start..range.end.min(end) - start,
+                        *color,
+                    )
+                })
+                .filter(|(range, _)| !range.is_empty())
+                .collect()
+        })
+        .collect()
+}
+
+/// Appends `text` as a line and returns where it starts.
+fn push_line(side: &mut String, text: &str) -> usize {
+    let start = side.len();
+    side.push_str(text);
+    side.push('\n');
+    start
+}
+
 /// Runs `git diff` in `workspace` and parses what it prints. Untracked files
 /// are added from `git status`, with their content read from disk.
 pub fn changes(workspace: &std::path::Path) -> Result<Vec<FileDiff>, String> {

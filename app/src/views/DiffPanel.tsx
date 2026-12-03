@@ -3,7 +3,8 @@
 
 import { Scroll, Text, View } from "nsh";
 import { Icon } from "../ui/icons";
-import { LABEL_SIZE, type ThemeColors } from "../lib/theme";
+import { LABEL_SIZE, SYNTAX_DARK, type SyntaxColors, type ThemeColors } from "../lib/theme";
+import { Backend } from "pi-gpui-native";
 
 /** How many lines of one file are drawn, as `MAX_LINES_PER_FILE`. */
 const MAX_LINES_PER_FILE = 1500;
@@ -43,8 +44,85 @@ export interface FileDiff {
   lines: DiffLine[];
 }
 
+/** One colored run of a diff line. */
+interface HighlightSpan {
+  start: number;
+  end: number;
+  color: string;
+}
+
+/** The colored runs of a file's lines, cached: a diff re-drawn every frame is
+ * highlighted once. */
+const diffHighlightCache = new Map<string, HighlightSpan[][]>();
+
+function highlightsOf(
+  path: string,
+  lines: DiffLine[],
+  syntax: SyntaxColors,
+): HighlightSpan[][] {
+  const key = `${path}\u0000${lines.map((line) => line.kind + line.text).join("\u0001")}`;
+  const cached = diffHighlightCache.get(key);
+  if (cached) return cached;
+  let spans: HighlightSpan[][] = [];
+  try {
+    spans = JSON.parse(
+      Backend.highlightDiff(
+        path,
+        JSON.stringify(lines.map((line) => ({ kind: line.kind, text: line.text }))),
+        JSON.stringify(syntax),
+      ),
+    );
+  } catch {
+    spans = [];
+  }
+  if (diffHighlightCache.size > 32) diffHighlightCache.clear();
+  diffHighlightCache.set(key, spans);
+  return spans;
+}
+
+/** A line's text, one `<Text>` span per colored run. */
+function LineText(props: {
+  text: string;
+  spans: HighlightSpan[];
+  colors: ThemeColors;
+  font: string;
+  fallback: string;
+}) {
+  const base = {
+    fontSize: 11.5,
+    lineHeight: 17,
+    fontFamily: props.font,
+    color: props.fallback,
+  };
+  if (props.spans.length === 0) {
+    return <Text style={base}>{props.text.length === 0 ? " " : props.text}</Text>;
+  }
+  const children: any[] = [];
+  let cursor = 0;
+  for (const span of props.spans) {
+    if (span.start > cursor) {
+      children.push(<Text style={base}>{props.text.slice(cursor, span.start)}</Text>);
+    }
+    children.push(
+      <Text style={{ ...base, color: span.color }}>
+        {props.text.slice(span.start, span.end)}
+      </Text>,
+    );
+    cursor = span.end;
+  }
+  if (cursor < props.text.length) {
+    children.push(<Text style={base}>{props.text.slice(cursor)}</Text>);
+  }
+  return <Text style={base}>{children}</Text>;
+}
+
 /** One line: its sign, then its text, on the background its kind uses. */
-function DiffLineView(props: { line: DiffLine; colors: ThemeColors; font: string }) {
+function DiffLineView(props: {
+  line: DiffLine;
+  colors: ThemeColors;
+  font: string;
+  spans: HighlightSpan[];
+}) {
   const colors = props.colors;
   const line = props.line;
   const sign =
@@ -71,16 +149,13 @@ function DiffLineView(props: { line: DiffLine; colors: ThemeColors; font: string
         <Text style={{ fontSize: 11.5, color: colors.textPlaceholder }}>{sign}</Text>
       </View>
       <View style={{ flex: 1, minWidth: 0, paddingRight: 6 }}>
-        <Text
-          style={{
-            fontSize: 11.5,
-            lineHeight: 17,
-            fontFamily: props.font,
-            color: textColor,
-          }}
-        >
-          {line.text.length === 0 ? " " : line.text.replace(/\t/g, "    ")}
-        </Text>
+        <LineText
+          text={line.text.length === 0 ? " " : line.text.replace(/\t/g, "    ")}
+          spans={props.spans}
+          colors={colors}
+          font={props.font}
+          fallback={textColor}
+        />
       </View>
     </View>
   );
@@ -90,6 +165,7 @@ function DiffLineView(props: { line: DiffLine; colors: ThemeColors; font: string
 function FileBlock(props: {
   file: FileDiff;
   colors: ThemeColors;
+  syntax: SyntaxColors;
   font: string;
   expanded: boolean;
   onToggle: () => void;
@@ -101,6 +177,8 @@ function FileBlock(props: {
   const name = slash >= 0 ? props.file.path.slice(slash + 1) : props.file.path;
   const hidden = props.file.lines.length - MAX_LINES_PER_FILE;
   const shown = props.file.lines.slice(0, MAX_LINES_PER_FILE);
+  // Highlighted only when the block is open: a closed one costs nothing.
+  const highlights = props.expanded ? highlightsOf(props.file.path, shown, props.syntax) : [];
   return (
     <View style={{ flexDirection: "column" }}>
       <View
@@ -184,7 +262,12 @@ function FileBlock(props: {
             }}
           >
             {shown.map((line, index) => (
-              <DiffLineView line={line} colors={colors} font={props.font} />
+              <DiffLineView
+                line={line}
+                colors={colors}
+                font={props.font}
+                spans={highlights[index] ?? []}
+              />
             ))}
             {hidden > 0 ? (
               <View style={{ paddingHorizontal: 16, paddingVertical: 4 }}>
@@ -205,6 +288,8 @@ export function DiffPanel(props: {
   files: FileDiff[];
   expanded: Record<string, boolean>;
   font: string;
+  /** The code colors; the dark palette unless the theme says otherwise. */
+  syntax?: SyntaxColors;
   loading: boolean;
   error?: string;
   onToggleFile: (path: string) => void;
@@ -241,6 +326,7 @@ export function DiffPanel(props: {
         <FileBlock
           file={file}
           colors={colors}
+          syntax={props.syntax ?? SYNTAX_DARK}
           font={props.font}
           expanded={props.expanded[file.path] ?? false}
           onToggle={() => props.onToggleFile(file.path)}

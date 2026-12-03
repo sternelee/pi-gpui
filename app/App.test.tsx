@@ -61,3 +61,13 @@ test("a code block is highlighted", async () => {
   expect(texts).toContain("const");
   expect(texts).toContain("1");
 });
+
+test("a diff is highlighted line by line", async () => {
+  const app = await open("./src/views/DiffHighlight.probe.tsx");
+  const texts = app.texts();
+  // The hunk header stays plain; the code lines split into colored runs.
+  expect(texts).toContain("hunk:0");
+  expect(texts).toContain("fn");
+  expect(texts).toContain("main");
+  expect(texts).toContain("two");
+});

@@ -234,6 +234,56 @@ impl Backend {
         Self::open_file(path)
     }
 
+    /// Syntax colors for a file's diff lines, as ranges within each line.
+    /// `colors` is the same JSON `highlight` takes.
+    pub fn highlight_diff(path: String, lines: String, colors: String) -> String {
+        let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&lines) else {
+            return "[]".to_owned();
+        };
+        let lines: Vec<pi_core::diff::DiffLine> = parsed
+            .as_array()
+            .map(|rows| {
+                rows.iter()
+                    .filter_map(|row| {
+                        let kind = match row["kind"].as_str()? {
+                            "hunk" => pi_core::diff::LineKind::Hunk,
+                            "context" => pi_core::diff::LineKind::Context,
+                            "added" => pi_core::diff::LineKind::Added,
+                            "removed" => pi_core::diff::LineKind::Removed,
+                            _ => return None,
+                        };
+                        Some(pi_core::diff::DiffLine {
+                            kind,
+                            text: row["text"].as_str().unwrap_or_default().to_owned(),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let syntax = syntax_colors(&colors);
+        let texts: Vec<String> = lines.iter().map(|line| line.text.clone()).collect();
+        let spans = pi_core::diff::line_highlights(&path, &lines, &texts, &syntax);
+        serde_json::Value::Array(
+            spans
+                .into_iter()
+                .map(|runs| {
+                    serde_json::Value::Array(
+                        runs.into_iter()
+                            .map(|(range, (r, g, b))| {
+                                serde_json::json!({
+                                    "start": range.start,
+                                    "end": range.end,
+                                    "color": format!("#{r:02x}{g:02x}{b:02x}"),
+                                })
+                            })
+                            .collect(),
+                    )
+                })
+                .collect(),
+        )
+        .to_string()
+    }
+
     /// The workspace's changes, as the Changes panel draws them.
     pub fn changes(workspace: String) -> String {
         let Ok(files) = pi_core::diff::changes(Path::new(&workspace)) else {
@@ -356,20 +406,7 @@ impl Backend {
                 .and_then(parse_hex)
                 .unwrap_or(fallback)
         };
-        let syntax = pi_core::highlight::SyntaxColors {
-            comment: rgb("comment", (139, 148, 158)),
-            keyword: rgb("keyword", (255, 123, 114)),
-            string: rgb("string", (165, 214, 255)),
-            number: rgb("number", (121, 192, 255)),
-            function: rgb("function", (210, 168, 255)),
-            r#type: rgb("type", (255, 166, 87)),
-            constant: rgb("constant", (121, 192, 255)),
-            operator: rgb("operator", (255, 123, 114)),
-            punctuation: parsed["punctuation"].as_str().and_then(parse_hex),
-            property: rgb("property", (121, 192, 255)),
-            tag: rgb("tag", (126, 231, 135)),
-            attribute: rgb("attribute", (121, 192, 255)),
-        };
+        let syntax = syntax_colors(&colors);
         let Some(spans) = pi_core::highlight::highlight(&code, Some(&language), &syntax) else {
             return "[]".to_owned();
         };
@@ -780,4 +817,27 @@ fn parse_hex(text: &str) -> Option<(u8, u8, u8)> {
     }
     let channel = |at: usize| u8::from_str_radix(&hex[at..at + 2], 16).ok();
     Some((channel(0)?, channel(2)?, channel(4)?))
+}
+
+/// The theme's code colors, as the highlighter wants them.
+fn syntax_colors(colors: &str) -> pi_core::highlight::SyntaxColors {
+    let parsed: serde_json::Value =
+        serde_json::from_str(colors).unwrap_or(serde_json::Value::Null);
+    let rgb = |key: &str, fallback: (u8, u8, u8)| -> (u8, u8, u8) {
+        parsed[key].as_str().and_then(parse_hex).unwrap_or(fallback)
+    };
+    pi_core::highlight::SyntaxColors {
+        comment: rgb("comment", (139, 148, 158)),
+        keyword: rgb("keyword", (255, 123, 114)),
+        string: rgb("string", (165, 214, 255)),
+        number: rgb("number", (121, 192, 255)),
+        function: rgb("function", (210, 168, 255)),
+        r#type: rgb("type", (255, 166, 87)),
+        constant: rgb("constant", (121, 192, 255)),
+        operator: rgb("operator", (255, 123, 114)),
+        punctuation: parsed["punctuation"].as_str().and_then(parse_hex),
+        property: rgb("property", (121, 192, 255)),
+        tag: rgb("tag", (126, 231, 135)),
+        attribute: rgb("attribute", (121, 192, 255)),
+    }
 }
