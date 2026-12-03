@@ -20,3 +20,4 @@ pub use octet_agent;
 pub use octet_ai;
 pub mod markdown;
 pub mod highlight;
+pub mod file_tree;

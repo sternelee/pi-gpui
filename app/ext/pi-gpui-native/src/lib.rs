@@ -320,11 +320,39 @@ impl Backend {
         serde_json::Value::Array(rows).to_string()
     }
 
-    /// The entries of one folder, folders first: name and whether it is one.
-    pub fn directory(path: String) -> String {
-        let rows: Vec<serde_json::Value> = pi_core::diff::list_directory(Path::new(&path))
+    /// The entries of one folder, folders first, each with git's mark on it
+    /// and, for a changed text file, the lines added and removed.
+    pub fn directory(path: String, workspace: String) -> String {
+        let entries = pi_core::file_tree::read_directory(Path::new(&path)).unwrap_or_default();
+        let git = pi_core::file_tree::git_state(Path::new(&workspace));
+        let rows: Vec<serde_json::Value> = entries
             .into_iter()
-            .map(|(name, is_dir)| serde_json::json!({ "name": name, "isDir": is_dir }))
+            .map(|entry| {
+                let status = git.status(&entry.path).map(|status| match status {
+                    pi_core::diff::FileStatus::Modified => "modified",
+                    pi_core::diff::FileStatus::Added => "added",
+                    pi_core::diff::FileStatus::Deleted => "deleted",
+                    pi_core::diff::FileStatus::Renamed => "renamed",
+                    pi_core::diff::FileStatus::Untracked => "untracked",
+                });
+                let (additions, deletions) = if entry.is_dir {
+                    (0, 0)
+                } else {
+                    git.line_changes
+                        .get(&entry.path)
+                        .copied()
+                        .unwrap_or_default()
+                };
+                serde_json::json!({
+                    "name": entry.name,
+                    "path": entry.path.display().to_string(),
+                    "isDir": entry.is_dir,
+                    "status": status,
+                    "additions": additions,
+                    "deletions": deletions,
+                    "ignored": git.is_ignored(&entry.path),
+                })
+            })
             .collect();
         serde_json::Value::Array(rows).to_string()
     }

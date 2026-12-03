@@ -294,24 +294,18 @@ function App() {
   const files = signal<FileEntry[]>([]);
   const diffs = signal<FileDiff[]>([]);
   const expandedDiffs = signal<Record<string, boolean>>({});
+  const dockWorkspace = signal("");
 
   const loadDock = (workspace: string) => {
     if (!workspace) return;
-    let entries: { name: string; isDir: boolean }[] = [];
+    dockWorkspace.set(workspace);
+    let entries: FileEntry[] = [];
     try {
-      entries = JSON.parse(Backend.directory(workspace));
+      entries = JSON.parse(Backend.directory(workspace, workspace));
     } catch {
       entries = [];
     }
-    files.set(
-      entries.map((entry) => ({
-        path: `${workspace}/${entry.name}`,
-        name: entry.name,
-        isDir: entry.isDir,
-        depth: 0,
-        expanded: false,
-      })),
-    );
+    files.set(entries.map((entry) => ({ ...entry, depth: 0, expanded: false })));
     let changed: FileDiff[] = [];
     try {
       changed = JSON.parse(Backend.changes(workspace));
@@ -821,9 +815,9 @@ function App() {
                     Backend.openFile(path);
                     return;
                   }
-                  let children: { name: string; isDir: boolean }[] = [];
+                  let children: FileEntry[] = [];
                   try {
-                    children = JSON.parse(Backend.directory(path));
+                    children = JSON.parse(Backend.directory(path, dockWorkspace()));
                   } catch {
                     children = [];
                   }
@@ -835,9 +829,7 @@ function App() {
                     ...(entry.expanded
                       ? []
                       : children.map((child) => ({
-                          path: `${path}/${child.name}`,
-                          name: child.name,
-                          isDir: child.isDir,
+                          ...child,
                           depth: entry.depth + 1,
                           expanded: false,
                         }))),
