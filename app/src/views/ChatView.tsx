@@ -1,0 +1,94 @@
+// A session: its transcript, and the field that talks to it. Matches the
+// `Render for ChatView` body in `src/chat.rs`.
+
+import { Scroll, Text, View } from "nsh";
+import { Icon, Spinner } from "../ui/icons";
+import { LABEL_SIZE, type ThemeColors } from "../lib/theme";
+import { ChatRowView, type ChatRow } from "./ChatRows";
+import { Composer } from "./Composer";
+
+/** What a session shows before its first message. */
+function EmptyState(props: { colors: ThemeColors; loading: boolean; backend: string }) {
+  const colors = props.colors;
+  if (props.loading) {
+    return (
+      <View style={{ alignItems: "center", gap: 10 }}>
+        <Spinner colors={colors} size="large" color="muted" />
+        <Text style={{ fontSize: LABEL_SIZE.small, color: colors.textMuted }}>
+          Loading session history…
+        </Text>
+      </View>
+    );
+  }
+  return (
+    <View style={{ alignItems: "center", gap: 8 }}>
+      <Icon name="Sparkle" colors={colors} size="large" color="placeholder" />
+      <Text style={{ fontSize: LABEL_SIZE.medium, color: colors.textMuted }}>Ready</Text>
+      <Text style={{ fontSize: LABEL_SIZE.small, color: colors.textPlaceholder }}>
+        Describe a task below. Enter sends it to {props.backend}.
+      </Text>
+    </View>
+  );
+}
+
+export function ChatView(props: {
+  colors: ThemeColors;
+  font: string;
+  rows: ChatRow[];
+  loadingHistory: boolean;
+  backend: string;
+  wide: boolean;
+  /** The open session's id, so the scroll resets when it changes. */
+  sessionId?: string;
+  onToggleRow: (index: number) => void;
+  composer: {
+    text: string;
+    placeholder: string;
+    focused: boolean;
+    ready: boolean;
+    running: boolean;
+    pending: boolean;
+    activity?: string;
+    allowed?: string;
+    model: string;
+    thinking?: string;
+    usage: number;
+    canCompact: boolean;
+    compacting: boolean;
+    onChangeText: (text: string) => void;
+    onSubmit: () => void;
+    onStop: () => void;
+    onAskAgain: () => void;
+    onCompact: () => void;
+  };
+}) {
+  const colors = props.colors;
+  return (
+    <View style={{ flex: 1, minHeight: 0, width: "100%", backgroundColor: colors.editorBackground }}>
+      <View style={{ flex: 1, minHeight: 0, width: "100%" }}>
+        {props.rows.length === 0 ? (
+          <View style={{ flex: 1, alignItems: "center", justifyContent: "center" }}>
+            <EmptyState
+              colors={colors}
+              loading={props.loadingHistory}
+              backend={props.backend}
+            />
+          </View>
+        ) : (
+          <Scroll style={{ flex: 1, minHeight: 0 }}>
+            {props.rows.map((row, index) => (
+              <ChatRowView
+                row={row}
+                colors={colors}
+                font={props.font}
+                wide={props.wide}
+                onToggleTool={() => props.onToggleRow(index)}
+              />
+            ))}
+          </Scroll>
+        )}
+      </View>
+      <Composer colors={colors} font={props.font} wide={props.wide} {...props.composer} />
+    </View>
+  );
+}

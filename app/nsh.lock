@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "packages": [
+    {
+      "name": "pi-gpui-native",
+      "version": "0.1.0",
+      "path": "ext/pi-gpui-native",
+      "module": "pi-gpui-native"
+    }
+  ]
+}

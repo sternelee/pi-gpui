@@ -1,0 +1,11 @@
+{
+  "name": "Pi GPUI",
+  "id": "com.example.pigpui",
+  "version": "1.0.0",
+  "build": 1,
+  "dependencies": {
+    "pi-gpui-native": {
+      "path": "ext/pi-gpui-native"
+    }
+  }
+}
