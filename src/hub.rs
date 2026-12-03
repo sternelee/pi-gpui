@@ -187,6 +187,8 @@ impl Renaming {
 struct SettingsPage {
     /// The page scrolls; without a handle `overflow_y_scroll` never moves.
     scroll: gpui::ScrollHandle,
+    /// The section the sidebar has selected; the page shows only that one.
+    section: SettingsSection,
     ui_font: Entity<TextInput>,
     code_font: Entity<TextInput>,
     /// Text and number fields of plugin settings, by settings.json key.
@@ -194,6 +196,64 @@ struct SettingsPage {
     /// octet's extension bundles: what the last read found, and the output of
     /// the last install, update or removal.
     extensions: ExtensionsPage,
+}
+
+/// The parts of the settings page, one per sidebar entry. The order here is
+/// the order of the sidebar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum SettingsSection {
+    #[default]
+    Appearance,
+    Fonts,
+    Plugins,
+    Extensions,
+    About,
+}
+
+impl SettingsSection {
+    /// Every section, in sidebar order.
+    const ALL: [SettingsSection; 5] = [
+        SettingsSection::Appearance,
+        SettingsSection::Fonts,
+        SettingsSection::Plugins,
+        SettingsSection::Extensions,
+        SettingsSection::About,
+    ];
+
+    fn title(self) -> &'static str {
+        match self {
+            SettingsSection::Appearance => "Appearance",
+            SettingsSection::Fonts => "Fonts",
+            SettingsSection::Plugins => "Plugins",
+            SettingsSection::Extensions => "Extensions",
+            SettingsSection::About => "About",
+        }
+    }
+
+    fn icon(self) -> IconName {
+        match self {
+            SettingsSection::Appearance => IconName::Eye,
+            SettingsSection::Fonts => IconName::TextSize,
+            SettingsSection::Plugins => IconName::Tool,
+            SettingsSection::Extensions => IconName::Sparkle,
+            SettingsSection::About => IconName::InfoCircle,
+        }
+    }
+
+    /// One line under the section's heading, saying what lives there.
+    fn description(self) -> &'static str {
+        match self {
+            SettingsSection::Appearance => {
+                "The theme, and the themes of your own that sit beside it."
+            }
+            SettingsSection::Fonts => "The interface font, and the size and font of code.",
+            SettingsSection::Plugins => "Settings that the installed plugins declare.",
+            SettingsSection::Extensions => {
+                "octet's extension bundles: what is installed, and what can be."
+            }
+            SettingsSection::About => "The settings file, where it lives, and this build.",
+        }
+    }
 }
 
 /// The extension section of the settings page.
@@ -3180,6 +3240,7 @@ impl HubView {
         if self.settings_page.is_none() {
             self.settings_page = Some(SettingsPage {
                 scroll: gpui::ScrollHandle::new(),
+                section: SettingsSection::default(),
                 ui_font: text_field(settings.ui_font_family.clone(), ".SystemUIFont", cx),
                 code_font: text_field(settings.buffer_font_family.clone(), "JetBrains Mono NL", cx),
                 plugin_fields: Default::default(),
@@ -3291,8 +3352,10 @@ impl HubView {
         }
     }
 
-    /// Zed-style settings: each row explains a setting and changes it in
-    /// place; the JSON file stays the source of truth and is one click away.
+    /// Zed-style settings: a sidebar of sections on the left, and the rows of
+    /// the selected one on the right. Each row explains a setting and changes
+    /// it in place; the JSON file stays the source of truth and is one click
+    /// away in About.
     fn render_settings_page(&self, page: &SettingsPage, cx: &mut Context<Self>) -> AnyElement {
         let colors = cx.theme().colors.clone();
         let current = Settings::get(cx).clone();
@@ -3555,8 +3618,6 @@ impl HubView {
             }
         }
 
-        let extension_rows = self.render_extensions(page, &row, cx);
-
         let path_label = sessions::display_path(&path);
         let header = h_flex()
             .gap(px(12.))
@@ -3581,15 +3642,6 @@ impl HubView {
                     ),
             )
             .child(
-                Button::new("open-settings-file", "Open settings.json")
-                    .icon(IconName::File)
-                    .style(ButtonStyle::Filled)
-                    .on_click({
-                        let path = path.clone();
-                        move |_, _, _| open_in_editor(&path)
-                    }),
-            )
-            .child(
                 IconButton::new("close-settings", IconName::Close)
                     .tooltip(Tooltip::text("Close settings"))
                     .on_click(cx.listener(|this, _, _, cx| this.close_settings(cx))),
@@ -3612,11 +3664,179 @@ impl HubView {
                 )
         });
 
-        // Scrolling needs a height the content can exceed: `flex_1` with
-        // `min_h(0.)` lets the box shrink, and the inner column keeps its own
-        // height inside it.
-        div()
-            .id("settings-page")
+        // The sidebar: one row per section, the selected one filled in. Zed's
+        // settings page and this app's own docks use the same shape, so the
+        // page reads as part of the app rather than a form bolted on.
+        let sidebar = v_flex()
+            .flex_none()
+            .w(px(200.))
+            .h_full()
+            .gap(px(1.))
+            .px(px(8.))
+            .py(px(12.))
+            .border_r_1()
+            .border_color(colors.border_variant)
+            .children(SettingsSection::ALL.into_iter().map(|section| {
+                let selected = page.section == section;
+                h_flex()
+                    .id(ElementId::Name(
+                        format!("settings-section:{:?}", section).into(),
+                    ))
+                    .flex_none()
+                    .h(px(28.))
+                    .px(px(8.))
+                    .gap(px(8.))
+                    .rounded(px(5.))
+                    .cursor_pointer()
+                    .when(selected, |this| this.bg(colors.ghost_element_selected))
+                    .when(!selected, |this| {
+                        this.hover(|style| style.bg(colors.ghost_element_hover))
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(page) = &mut this.settings_page {
+                            page.section = section;
+                            // Each section starts at its own top, not where
+                            // the last one was left.
+                            page.scroll.set_offset(point(px(0.), px(0.)));
+                            cx.notify();
+                        }
+                    }))
+                    .child(
+                        Icon::new(section.icon())
+                            .size(IconSize::XSmall)
+                            .color(if selected {
+                                Color::Default
+                            } else {
+                                Color::Muted
+                            }),
+                    )
+                    .child(
+                        Label::new(section.title())
+                            .size(LabelSize::Small)
+                            .color(if selected {
+                                Color::Default
+                            } else {
+                                Color::Muted
+                            }),
+                    )
+            }));
+
+        // Only the selected section's rows are built: the extensions section
+        // reads the filesystem and builds a long catalog, and the other
+        // sections should not pay for it.
+        let mut rows: Vec<AnyElement> = Vec::new();
+        match page.section {
+            SettingsSection::Appearance => {
+                rows.push(row(
+                    "Theme".into(),
+                    "System follows the system light or dark mode and switches between the two Ayu themes.".into(),
+                    theme_control,
+                ));
+                rows.push(row(
+                    "Your themes".into(),
+                    format!(
+                        "JSON files in {themes_label}. Six colors are enough; Zed themes work too. Edits apply on save."
+                    )
+                    .into(),
+                    custom_control,
+                ));
+                rows.extend(theme_banner.map(|banner| banner.into_any_element()));
+            }
+            SettingsSection::Fonts => {
+                rows.push(row(
+                    "Interface font".into(),
+                    "Font family of the whole interface. \".SystemUIFont\" is the system font.".into(),
+                    field("ui_font_family", &page.ui_font, cx),
+                ));
+                rows.push(row(
+                    "Message size".into(),
+                    "Text size of your messages and the agent's answers.".into(),
+                    stepper("agent_font_size", current.agent_font_size, cx),
+                ));
+                rows.push(row(
+                    "Code font".into(),
+                    "Font family of code blocks, tool output and inline code.".into(),
+                    field("buffer_font_family", &page.code_font, cx),
+                ));
+                rows.push(row(
+                    "Code size".into(),
+                    "Text size of code blocks and tool output.".into(),
+                    stepper("buffer_font_size", current.buffer_font_size, cx),
+                ));
+            }
+            SettingsSection::Plugins => {
+                if plugin_rows.is_empty() {
+                    rows.push(
+                        v_flex()
+                            .py(px(16.))
+                            .gap(px(4.))
+                            .child(Label::new("No plugin declares a setting."))
+                            .child(
+                                Label::new(
+                                    "A plugin adds its own rows here when its manifest has a settings section.",
+                                )
+                                .size(LabelSize::Small)
+                                .color(Color::Muted),
+                            )
+                            .into_any_element(),
+                    );
+                } else {
+                    rows.extend(plugin_rows);
+                }
+            }
+            SettingsSection::Extensions => {
+                rows.extend(self.render_extensions(page, &row, cx));
+            }
+            SettingsSection::About => {
+                rows.push(row(
+                    "Settings file".into(),
+                    format!("{path_label} is the source of truth. Edit it by hand or let an agent change it, and the app applies it on save.").into(),
+                    Button::new("open-settings-file", "Open settings.json")
+                        .icon(IconName::File)
+                        .style(ButtonStyle::Filled)
+                        .on_click({
+                            let path = path.clone();
+                            move |_, _, _| open_in_editor(&path)
+                        })
+                        .into_any_element(),
+                ));
+                rows.push(row(
+                    "Themes folder".into(),
+                    format!("{themes_label} holds one JSON file per theme of your own.").into(),
+                    Button::new("open-themes-folder-about", "Open folder")
+                        .icon(IconName::FolderOpen)
+                        .on_click({
+                            let directory = settings::themes_directory();
+                            move |_, _, _| {
+                                std::fs::create_dir_all(&directory).ok();
+                                platform::reveal_in_file_manager(&directory);
+                            }
+                        })
+                        .into_any_element(),
+                ));
+                rows.push(row(
+                    "Pi GPUI".into(),
+                    "The app's own version. It updates itself from this repository's GitHub releases.".into(),
+                    Label::new(env!("CARGO_PKG_VERSION"))
+                        .size(LabelSize::Small)
+                        .color(Color::Muted)
+                        .into_any_element(),
+                ));
+                rows.push(row(
+                    "octet".into(),
+                    "The coding agent linked into this binary: same models, extensions and sessions as the terminal.".into(),
+                    Label::new(crate::octet::VERSION)
+                        .size(LabelSize::Small)
+                        .color(Color::Muted)
+                        .into_any_element(),
+                ));
+            }
+        }
+
+        // The rows scroll on their own, so the sidebar and the header stay put
+        // while a long section (the extension catalog) moves under them.
+        let body = div()
+            .id("settings-body")
             .flex_1()
             .h_full()
             .min_h(px(0.))
@@ -3627,50 +3847,43 @@ impl HubView {
                     .flex_none()
                     .w_full()
                     .max_w(px(720.))
-                    .mx_auto()
                     .px(px(32.))
-                    .py(px(28.))
+                    .py(px(24.))
+                    .child(
+                        v_flex()
+                            .pb(px(4.))
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .text_size(px(16.))
+                                    .line_height(px(24.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(page.section.title()),
+                            )
+                            .child(
+                                Label::new(page.section.description())
+                                    .size(LabelSize::Small)
+                                    .color(Color::Muted),
+                            ),
+                    )
+                    .children(rows),
+            );
+
+        v_flex()
+            .flex_1()
+            .h_full()
+            .min_h(px(0.))
+            .child(
+                v_flex()
+                    .flex_none()
+                    .w_full()
+                    .px(px(32.))
+                    .pt(px(28.))
+                    .pb(px(16.))
                     .child(header)
-                    .children(error_banner)
-                    .child(group("Appearance".into()))
-                    .child(row(
-                        "Theme".into(),
-                        "System follows the system light or dark mode and switches between the two Ayu themes.".into(),
-                        theme_control,
-                    ))
-                    .child(row(
-                        "Your themes".into(),
-                        format!(
-                            "JSON files in {themes_label}. Six colors are enough; Zed themes work too. Edits apply on save."
-                        )
-                        .into(),
-                        custom_control,
-                    ))
-                    .children(theme_banner)
-                    .child(group("Fonts".into()))
-                    .child(row(
-                        "Interface font".into(),
-                        "Font family of the whole interface. \".SystemUIFont\" is the system font.".into(),
-                        field("ui_font_family", &page.ui_font, cx),
-                    ))
-                    .child(row(
-                        "Message size".into(),
-                        "Text size of your messages and the agent's answers.".into(),
-                        stepper("agent_font_size", current.agent_font_size, cx),
-                    ))
-                    .child(row(
-                        "Code font".into(),
-                        "Font family of code blocks, tool output and inline code.".into(),
-                        field("buffer_font_family", &page.code_font, cx),
-                    ))
-                    .child(row(
-                        "Code size".into(),
-                        "Text size of code blocks and tool output.".into(),
-                        stepper("buffer_font_size", current.buffer_font_size, cx),
-                    ))
-                    .children(plugin_rows)
-                    .children(extension_rows)
+                    .children(error_banner),
             )
+            .child(h_flex().flex_1().min_h(px(0.)).items_start().child(sidebar).child(body))
             .into_any_element()
     }
 
