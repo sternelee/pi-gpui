@@ -41,6 +41,6 @@ test("every section draws its rows", async () => {
   await app.press("Plugins");
   expect(app.texts()).toContain("PLUGIN SETTINGS");
   await app.press("Extensions");
-  expect(app.texts()).toContain("OCTET EXTENSIONS");
-  expect(app.texts()).toContain("Extension bundles");
+  expect(app.texts()).toContain("INSTALLED");
+  expect(app.texts()).toContain("AVAILABLE");
 });

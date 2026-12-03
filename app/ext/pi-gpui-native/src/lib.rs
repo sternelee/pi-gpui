@@ -343,6 +343,44 @@ impl Backend {
         serde_json::Value::Array(rows).to_string()
     }
 
+    /// octet's extension bundles: what is installed, and what it offers.
+    pub fn extensions() -> String {
+        let installed: Vec<serde_json::Value> = pi_core::octet::extensions::installed()
+            .into_iter()
+            .map(|bundle| {
+                serde_json::json!({
+                    "id": bundle.id,
+                    "version": bundle.version,
+                    "requiresOctet": bundle.requires_octet,
+                    "source": bundle.source,
+                })
+            })
+            .collect();
+        let official: Vec<serde_json::Value> = pi_core::octet::extensions::official()
+            .iter()
+            .map(|bundle| {
+                serde_json::json!({
+                    "id": bundle.id,
+                    "summary": bundle.summary,
+                    "installed": installed.iter().any(|row| row["id"] == bundle.id),
+                })
+            })
+            .collect();
+        serde_json::json!({ "installed": installed, "official": official }).to_string()
+    }
+
+    /// Installs, updates or removes one bundle.
+    pub fn extension_action(action: String, id: String) -> String {
+        use pi_core::octet::extensions::{Action, run};
+        let action = match action.as_str() {
+            "install" => Action::Install(id),
+            "update" => Action::Update(id),
+            "remove" => Action::Remove(id),
+            other => return format!("unknown action: {other}"),
+        };
+        run(&action).text()
+    }
+
     /// The models octet's catalog offers: id, name, and the provider's label.
     pub fn models() -> String {
         let Ok(catalog) = pi_core::octet::models::catalog() else {
@@ -373,6 +411,9 @@ struct Live {
     handle: pi_core::octet::session::SessionHandle,
     events: futures::channel::mpsc::UnboundedReceiver<pi_core::octet::OctetEvent>,
     file: PathBuf,
+    model: pi_core::octet_ai::Model,
+    /// Cards octet is waiting on, by tool call id.
+    approvals: std::collections::BTreeMap<String, pi_core::octet::ApprovalRequest>,
 }
 
 #[class]
@@ -417,13 +458,15 @@ impl Session {
             workspace,
             session_file: file.clone(),
             system: String::new(),
-            model,
+            model: model.clone(),
         };
         let (handle, events) = pi_core::octet::session::start(config);
         *self.inner.lock().unwrap() = Some(Live {
             handle,
             events,
             file: file.clone(),
+            model,
+            approvals: std::collections::BTreeMap::new(),
         });
         file.display().to_string()
     }
@@ -467,9 +510,96 @@ impl Session {
         };
         let mut out = Vec::new();
         while let Ok(event) = live.events.try_recv() {
+            if let pi_core::octet::OctetEvent::Approval(request) = &event {
+                live.approvals.insert(request.id.clone(), request.clone());
+            }
             out.push(event_json(event));
         }
         serde_json::Value::Array(out).to_string()
+    }
+
+    /// The open session's token usage, as the composer's ring reads it:
+    /// contextTokens, contextWindow, input, output, cost.
+    pub fn usage(&self) -> String {
+        let guard = self.inner.lock().unwrap();
+        let Some(live) = guard.as_ref() else {
+            return "{}".to_owned();
+        };
+        let Ok(view) = pi_core::octet::history::read(&live.file) else {
+            return "{}".to_owned();
+        };
+        let Ok(session) = pi_core::octet_agent::Session::open_read_only(&live.file) else {
+            return "{}".to_owned();
+        };
+        let totals = pi_core::octet::history::usage_with_context(&session, None);
+        let _ = view;
+        serde_json::json!({
+            "contextTokens": totals.context_tokens,
+            "contextWindow": totals.context_window,
+            "input": totals.input,
+            "output": totals.output,
+            "cost": totals.cost_microdollars.map(|micros| micros as f64 / 1_000_000.0),
+        })
+        .to_string()
+    }
+
+    /// The reasoning levels the session's model accepts: label and value.
+    pub fn reasoning_levels(&self) -> String {
+        let guard = self.inner.lock().unwrap();
+        let Some(live) = guard.as_ref() else {
+            return "[]".to_owned();
+        };
+        let levels = pi_core::octet::reasoning::levels(&live.model);
+        serde_json::Value::Array(
+            levels
+                .into_iter()
+                .map(|level| serde_json::json!({ "label": level.label, "value": level.value }))
+                .collect(),
+        )
+        .to_string()
+    }
+
+    /// Sets the session's thinking level.
+    pub fn set_reasoning(&self, value: String) -> bool {
+        let guard = self.inner.lock().unwrap();
+        guard
+            .as_ref()
+            .is_some_and(|live| live.handle.set_reasoning(value).is_ok())
+    }
+
+    /// The approval cards octet is waiting on: id, prompt, detail, and which
+    /// kind of effect it is.
+    pub fn approvals(&self) -> String {
+        let guard = self.inner.lock().unwrap();
+        let Some(live) = guard.as_ref() else {
+            return "[]".to_owned();
+        };
+        let rows: Vec<serde_json::Value> = live
+            .approvals
+            .values()
+            .map(|request| {
+                serde_json::json!({
+                    "id": request.id,
+                    "prompt": request.confirmation.prompt,
+                    "detail": request.confirmation.technical_detail,
+                    "kind": format!("{:?}", request.kind()).to_lowercase(),
+                })
+            })
+            .collect();
+        serde_json::Value::Array(rows).to_string()
+    }
+
+    /// Answers one card: `true` allows that exact effect.
+    pub fn respond(&mut self, id: String, approved: bool) -> bool {
+        let mut guard = self.inner.lock().unwrap();
+        let Some(live) = guard.as_mut() else {
+            return false;
+        };
+        let Some(request) = live.approvals.remove(&id) else {
+            return false;
+        };
+        request.respond(approved);
+        true
     }
 
     /// The file this session writes to.
@@ -512,6 +642,13 @@ fn event_json(event: pi_core::octet::OctetEvent) -> serde_json::Value {
         }),
         OctetEvent::TurnFinished => serde_json::json!({ "kind": "turn_finished" }),
         OctetEvent::Failed(error) => serde_json::json!({ "kind": "failed", "text": error }),
+        OctetEvent::Approval(request) => serde_json::json!({
+            "kind": "approval",
+            "id": request.id,
+            "prompt": request.confirmation.prompt,
+            "detail": request.confirmation.detail,
+            "effect": format!("{:?}", request.kind()).to_lowercase(),
+        }),
         OctetEvent::Denied { name, code } => serde_json::json!({
             "kind": "denied",
             "name": name,

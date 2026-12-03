@@ -2,7 +2,7 @@
 // compact), and the actions at its end. Matches `render_composer` in
 // `src/chat.rs` and the field's own metrics in `src/text_input.rs`.
 
-import { Text, View } from "nsh";
+import { Scroll, Text, View } from "nsh";
 import { Icon, Spinner } from "../ui/icons";
 import { IconButton } from "../ui/primitives";
 import { LABEL_SIZE, type ThemeColors } from "../lib/theme";
@@ -67,7 +67,12 @@ function ActivityLine(props: {
 }
 
 /** The model chip: which model answers, and its thinking level. */
-function ModelChip(props: { colors: ThemeColors; model: string; thinking?: string }) {
+function ModelChip(props: {
+  colors: ThemeColors;
+  model: string;
+  thinking?: string;
+  onPress?: () => void;
+}) {
   const colors = props.colors;
   return (
     <View
@@ -80,6 +85,7 @@ function ModelChip(props: { colors: ThemeColors; model: string; thinking?: strin
         borderRadius: 5,
         cursor: "pointer",
       }}
+      onPress={props.onPress}
     >
       <Icon name="Sparkle" colors={colors} size="xsmall" color="muted" />
       <Text style={{ fontSize: 11, color: colors.textMuted, numberOfLines: 1 }}>
@@ -94,11 +100,14 @@ function ModelChip(props: { colors: ThemeColors; model: string; thinking?: strin
 }
 
 /** The context ring: how much of the window the session has used. */
-function UsageRing(props: { colors: ThemeColors; fraction: number }) {
+function UsageRing(props: { colors: ThemeColors; fraction: number; onPress?: () => void }) {
   const colors = props.colors;
   const size = 14;
   return (
-    <View style={{ width: size, height: size, alignItems: "center", justifyContent: "center" }}>
+    <View
+      style={{ width: size, height: size, alignItems: "center", justifyContent: "center", cursor: "pointer" }}
+      onPress={props.onPress}
+    >
       <View
         style={{
           width: size,
@@ -126,6 +135,107 @@ function UsageRing(props: { colors: ThemeColors; fraction: number }) {
   );
 }
 
+/** The model picker: octet's catalog, one row per model. */
+function ModelPicker(props: {
+  colors: ThemeColors;
+  models: { id: string; name: string; provider: string }[];
+  selected: string;
+  onPick: (id: string) => void;
+  onClose: () => void;
+}) {
+  const colors = props.colors;
+  return (
+    <View
+      style={{
+        position: "absolute",
+        bottom: 34,
+        left: 0,
+        width: 320,
+        maxHeight: 280,
+        borderRadius: 6,
+        borderWidth: 1,
+        borderColor: colors.border,
+        backgroundColor: colors.elevatedSurfaceBackground,
+        overflow: "hidden",
+      }}
+    >
+      <Scroll style={{ maxHeight: 280, padding: 4 }}>
+        {props.models.map((model) => {
+          const selected = model.id === props.selected;
+          return (
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 6,
+                height: 26,
+                paddingHorizontal: 6,
+                borderRadius: 4,
+                backgroundColor: selected ? colors.ghostElementSelected : "transparent",
+                cursor: "pointer",
+              }}
+              onPress={() => {
+                props.onPick(model.id);
+                props.onClose();
+              }}
+            >
+              <Text
+                style={{
+                  flex: 1,
+                  fontSize: LABEL_SIZE.small,
+                  color: selected ? colors.text : colors.textMuted,
+                  numberOfLines: 1,
+                  textOverflow: "ellipsis",
+                }}
+              >
+                {model.name}
+              </Text>
+              <Text style={{ fontSize: 11, color: colors.textPlaceholder }}>{model.provider}</Text>
+            </View>
+          );
+        })}
+      </Scroll>
+    </View>
+  );
+}
+
+/** What the ring stands for: the tokens in, out, and left. */
+function UsagePanel(props: {
+  colors: ThemeColors;
+  usage: { contextTokens?: number; contextWindow?: number; input?: number; output?: number; cost?: number };
+  onClose: () => void;
+}) {
+  const colors = props.colors;
+  const row = (label: string, value: string) => (
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 3 }}>
+      <Text style={{ flex: 1, fontSize: 11, color: colors.textMuted }}>{label}</Text>
+      <Text style={{ fontSize: 11, color: colors.text }}>{value}</Text>
+    </View>
+  );
+  const thousands = (value?: number) =>
+    value === undefined ? "—" : value.toLocaleString("en-US");
+  return (
+    <View
+      style={{
+        position: "absolute",
+        bottom: 34,
+        left: 0,
+        width: 240,
+        padding: 10,
+        borderRadius: 6,
+        borderWidth: 1,
+        borderColor: colors.border,
+        backgroundColor: colors.elevatedSurfaceBackground,
+      }}
+    >
+      {row("Context", `${thousands(props.usage.contextTokens)} / ${thousands(props.usage.contextWindow)}`)}
+      {row("Input", thousands(props.usage.input))}
+      {row("Output", thousands(props.usage.output))}
+      {props.usage.cost !== undefined ? row("Cost", `$${props.usage.cost.toFixed(4)}`) : null}
+    </View>
+  );
+}
+
 export function Composer(props: {
   colors: ThemeColors;
   font: string;
@@ -141,6 +251,13 @@ export function Composer(props: {
   model: string;
   thinking?: string;
   usage: number;
+  usageDetail: { contextTokens?: number; contextWindow?: number; input?: number; output?: number; cost?: number };
+  usageOpen: boolean;
+  onToggleUsage: () => void;
+  models: { id: string; name: string; provider: string }[];
+  pickerOpen: boolean;
+  onTogglePicker: () => void;
+  onPickModel: (id: string) => void;
   canCompact: boolean;
   compacting: boolean;
   onChangeText: (text: string) => void;
@@ -188,6 +305,22 @@ export function Composer(props: {
             opacity: props.ready ? 1 : 0.6,
           }}
         >
+          {props.usageOpen ? (
+            <UsagePanel
+              colors={colors}
+              usage={props.usageDetail}
+              onClose={props.onToggleUsage}
+            />
+          ) : null}
+          {props.pickerOpen ? (
+            <ModelPicker
+              colors={colors}
+              models={props.models}
+              selected={props.model}
+              onPick={props.onPickModel}
+              onClose={props.onTogglePicker}
+            />
+          ) : null}
           {/* The field itself: it grows with the text up to ten lines. */}
           <View
             style={{
@@ -232,8 +365,17 @@ export function Composer(props: {
             }}
           >
             <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 2 }}>
-              <ModelChip colors={colors} model={props.model} thinking={props.thinking} />
-              <UsageRing colors={colors} fraction={props.usage} />
+              <ModelChip
+                colors={colors}
+                model={props.model}
+                thinking={props.thinking}
+                onPress={props.onTogglePicker}
+              />
+              <UsageRing
+                colors={colors}
+                fraction={props.usage}
+                onPress={props.onToggleUsage}
+              />
               <IconButton
                 icon={<Icon name="Compact" colors={colors} size="small" />}
                 colors={colors}

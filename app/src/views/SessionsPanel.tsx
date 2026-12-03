@@ -164,7 +164,12 @@ function SessionItem(props: {
   row: SessionRow;
   colors: ThemeColors;
   active: boolean;
+  renaming: boolean;
+  draft: string;
   onPress: () => void;
+  onRename: () => void;
+  onDraft: (text: string) => void;
+  onCommit: () => void;
 }) {
   const colors = props.colors;
   const marker = props.row.running ? (
@@ -187,17 +192,36 @@ function SessionItem(props: {
         ) : null
       }
     >
-      <Text
-        style={{
-          fontSize: LABEL_SIZE.small,
-          color: props.active ? colors.text : colors.textMuted,
-          numberOfLines: 1,
-          textOverflow: "ellipsis",
-          flexShrink: 1,
-        }}
-      >
-        {props.row.title}
-      </Text>
+      {props.renaming ? (
+        <View
+          style={{
+            flex: 1,
+            height: 20,
+            paddingHorizontal: 4,
+            borderRadius: 4,
+            borderWidth: 1,
+            borderColor: colors.borderFocused,
+            backgroundColor: colors.editorBackground,
+          }}
+        >
+          <Text style={{ fontSize: LABEL_SIZE.small, color: colors.text }}>
+            {props.draft.length > 0 ? props.draft : props.row.title}
+          </Text>
+        </View>
+      ) : (
+        <Text
+          style={{
+            fontSize: LABEL_SIZE.small,
+            color: props.active ? colors.text : colors.textMuted,
+            numberOfLines: 1,
+            textOverflow: "ellipsis",
+            flexShrink: 1,
+          }}
+          onPress={props.onRename}
+        >
+          {props.row.title}
+        </Text>
+      )}
     </Row>
   );
 }
@@ -213,6 +237,11 @@ function WorkspaceBlock(props: {
   onRemove: () => void;
   onOpenSession: (id: string) => void;
   onToggleHidden: () => void;
+  renaming?: string;
+  renameDraft?: string;
+  onStartRename?: (id: string) => void;
+  onRenameDraft?: (text: string) => void;
+  onCommitRename?: () => void;
 }) {
   const colors = props.colors;
   const hiddenCount = props.entry.sessions.filter((row) => row.hidden).length;
@@ -233,7 +262,12 @@ function WorkspaceBlock(props: {
               row={row}
               colors={colors}
               active={row.id === props.activeId}
+              renaming={props.renaming === row.id}
+              draft={props.renameDraft ?? ""}
               onPress={() => props.onOpenSession(row.id)}
+              onRename={() => props.onStartRename?.(row.id)}
+              onDraft={(text) => props.onRenameDraft?.(text)}
+              onCommit={() => props.onCommitRename?.()}
             />
           ))}
           {hiddenCount > 0 ? (
@@ -293,6 +327,11 @@ export function SessionsPanel(props: {
   onRemoveWorkspace: (path: string) => void;
   onOpenSession: (id: string) => void;
   onToggleHidden: (path: string) => void;
+  renaming?: string;
+  renameDraft?: string;
+  onStartRename?: (id: string) => void;
+  onRenameDraft?: (text: string) => void;
+  onCommitRename?: () => void;
 }) {
   return (
     <View style={{ flex: 1, minHeight: 0, width: "100%" }}>
@@ -313,6 +352,11 @@ export function SessionsPanel(props: {
             onRemove={() => props.onRemoveWorkspace(entry.path)}
             onOpenSession={props.onOpenSession}
             onToggleHidden={() => props.onToggleHidden(entry.path)}
+            renaming={props.renaming}
+            renameDraft={props.renameDraft}
+            onStartRename={props.onStartRename}
+            onRenameDraft={props.onRenameDraft}
+            onCommitRename={props.onCommitRename}
           />
         ))}
       </View>

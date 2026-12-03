@@ -41,6 +41,7 @@ export function ChatView(props: {
   /** The open session's id, so the scroll resets when it changes. */
   sessionId?: string;
   onToggleRow: (index: number) => void;
+  onAnswerApproval: (id: string, approved: boolean) => void;
   composer: {
     text: string;
     placeholder: string;
@@ -53,6 +54,13 @@ export function ChatView(props: {
     model: string;
     thinking?: string;
     usage: number;
+    usageDetail: { contextTokens?: number; contextWindow?: number; input?: number; output?: number; cost?: number };
+    usageOpen: boolean;
+    onToggleUsage: () => void;
+    models: { id: string; name: string; provider: string }[];
+    pickerOpen: boolean;
+    onTogglePicker: () => void;
+    onPickModel: (id: string) => void;
     canCompact: boolean;
     compacting: boolean;
     onChangeText: (text: string) => void;
@@ -83,6 +91,7 @@ export function ChatView(props: {
                 font={props.font}
                 wide={props.wide}
                 onToggleTool={() => props.onToggleRow(index)}
+                onAnswerApproval={props.onAnswerApproval}
               />
             ))}
           </Scroll>

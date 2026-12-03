@@ -160,6 +160,28 @@ function Stepper(props: {
   );
 }
 
+/** A small button in a row: Install, Update, Remove. */
+function ActionButton(props: { label: string; colors: ThemeColors; onPress: () => void }) {
+  const colors = props.colors;
+  return (
+    <View
+      style={{
+        height: 22,
+        paddingHorizontal: 8,
+        alignItems: "center",
+        justifyContent: "center",
+        borderRadius: 5,
+        borderWidth: 1,
+        borderColor: colors.border,
+        cursor: "pointer",
+      }}
+      onPress={props.onPress}
+    >
+      <Text style={{ fontSize: LABEL_SIZE.small, color: colors.text }}>{props.label}</Text>
+    </View>
+  );
+}
+
 /** A value the page only reports: a path, a version. */
 function Value(props: { text: string; colors: ThemeColors }) {
   return (
@@ -167,6 +189,19 @@ function Value(props: { text: string; colors: ThemeColors }) {
       {props.text}
     </Text>
   );
+}
+
+export interface ExtensionBundle {
+  id: string;
+  version: string;
+  requiresOctet: string;
+  source: string;
+}
+
+export interface OfficialBundle {
+  id: string;
+  summary: string;
+  installed: boolean;
 }
 
 export interface SettingsState {
@@ -180,6 +215,9 @@ export interface SettingsState {
   appVersion: string;
   octetVersion: string;
   pluginCount: number;
+  /** octet's installed bundles, and the ones it offers. */
+  installedExtensions: ExtensionBundle[];
+  officialExtensions: OfficialBundle[];
 }
 
 export function SettingsPage(props: {
@@ -192,6 +230,7 @@ export function SettingsPage(props: {
   onStepAgentSize: (delta: number) => void;
   onStepCodeSize: (delta: number) => void;
   onOpenSettingsFile: () => void;
+  onExtensionAction: (action: string, id: string) => void;
   onClose: () => void;
 }) {
   const colors = props.colors;
@@ -292,14 +331,51 @@ export function SettingsPage(props: {
       case "Extensions":
         return (
           <>
-            <Group title="OCTET EXTENSIONS" colors={colors} />
-            <Row
-              title="Extension bundles"
-              description={`What is installed for octet ${state.octetVersion}, and what can be.`}
-              colors={colors}
-            >
-              <Value text="Managed by octet" colors={colors} />
-            </Row>
+            <Group title="INSTALLED" colors={colors} />
+            {state.installedExtensions.length === 0 ? (
+              <Row
+                title="No bundles installed"
+                description={`octet ${state.octetVersion} runs without extensions.`}
+                colors={colors}
+              >
+                <Value text="" colors={colors} />
+              </Row>
+            ) : (
+              state.installedExtensions.map((bundle) => (
+                <Row
+                  title={bundle.id}
+                  description={`${bundle.version} · needs octet ${bundle.requiresOctet}`}
+                  colors={colors}
+                >
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                    <ActionButton
+                      label="Update"
+                      colors={colors}
+                      onPress={() => props.onExtensionAction("update", bundle.id)}
+                    />
+                    <ActionButton
+                      label="Remove"
+                      colors={colors}
+                      onPress={() => props.onExtensionAction("remove", bundle.id)}
+                    />
+                  </View>
+                </Row>
+              ))
+            )}
+            <Group title="AVAILABLE" colors={colors} />
+            {state.officialExtensions.map((bundle) => (
+              <Row title={bundle.id} description={bundle.summary} colors={colors}>
+                {bundle.installed ? (
+                  <Value text="Installed" colors={colors} />
+                ) : (
+                  <ActionButton
+                    label="Install"
+                    colors={colors}
+                    onPress={() => props.onExtensionAction("install", bundle.id)}
+                  />
+                )}
+              </Row>
+            ))}
           </>
         );
 

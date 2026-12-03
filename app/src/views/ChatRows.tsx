@@ -57,7 +57,33 @@ export interface SummaryRow {
   expanded: boolean;
 }
 
-export type ChatRow = UserRow | AssistantRow | ToolRow | NoticeRow | SummaryRow;
+export interface ApprovalRow {
+  kind: "approval";
+  id: string;
+  prompt: string;
+  detail?: string;
+  /** Which kind of effect: workspace, host process, host mutation. */
+  effect: string;
+  /** The answer, once given. */
+  answered?: boolean;
+}
+
+export type ChatRow = UserRow | AssistantRow | ToolRow | NoticeRow | SummaryRow | ApprovalRow;
+
+/** The effects whose reach is known and contained, so "always" is offered. */
+const BULK_ALLOWED = ["workspacemutation", "hostprocess"];
+
+/** What an effect is called in the "always allow" button. */
+function effectNoun(effect: string): string {
+  switch (effect) {
+    case "workspacemutation":
+      return "edits";
+    case "hostprocess":
+      return "commands";
+    default:
+      return "this";
+  }
+}
 
 /** The icon a tool draws, as `tool_icon` in `src/chat.rs`. */
 function toolIcon(name: string): "Terminal" | "File" | "Tool" {
@@ -278,6 +304,79 @@ function SummaryRowView(props: { row: SummaryRow; colors: ThemeColors }) {
   );
 }
 
+/** A card octet is waiting on: allow once, always, or deny. */
+function ApprovalRowView(props: {
+  row: ApprovalRow;
+  colors: ThemeColors;
+  onAnswer: (approved: boolean) => void;
+}) {
+  const colors = props.colors;
+  // Only the kinds that reach outside the session's work get the warning
+  // border, or the colour would mean nothing.
+  const warn = !BULK_ALLOWED.includes(props.row.effect);
+  const border = warn ? colors.warning : colors.border;
+  const button = (label: string, approved: boolean, filled: boolean) => (
+    <View
+      style={{
+        height: 22,
+        paddingHorizontal: 8,
+        alignItems: "center",
+        justifyContent: "center",
+        borderRadius: 5,
+        backgroundColor: filled ? colors.elementBackground : "transparent",
+        borderWidth: filled ? 0 : 1,
+        borderColor: colors.border,
+        cursor: "pointer",
+      }}
+      onPress={() => props.onAnswer(approved)}
+    >
+      <Text style={{ fontSize: LABEL_SIZE.small, color: colors.text }}>{label}</Text>
+    </View>
+  );
+  return (
+    <View
+      style={{
+        gap: 8,
+        padding: 10,
+        borderRadius: 5,
+        borderWidth: 1,
+        borderColor: border,
+        backgroundColor: colors.editorBackground,
+      }}
+    >
+      <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 6 }}>
+        <View style={{ paddingTop: 2 }}>
+          <Icon
+            name={warn ? "Warning" : "Info"}
+            colors={colors}
+            size="xsmall"
+            color={warn ? "error" : "muted"}
+          />
+        </View>
+        <Text style={{ fontSize: LABEL_SIZE.small, color: colors.text, flex: 1 }}>
+          {props.row.prompt}
+        </Text>
+      </View>
+      {props.row.detail ? (
+        <Text style={{ fontSize: 11, color: colors.textMuted }}>{props.row.detail}</Text>
+      ) : null}
+      {props.row.answered === true ? (
+        <Text style={{ fontSize: 11, color: colors.success }}>Allowed once.</Text>
+      ) : props.row.answered === false ? (
+        <Text style={{ fontSize: 11, color: colors.textMuted }}>Denied.</Text>
+      ) : (
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+          {button("Allow once", true, true)}
+          {BULK_ALLOWED.includes(props.row.effect)
+            ? button(`Always allow ${effectNoun(props.row.effect)}`, true, false)
+            : null}
+          {button("Deny", false, false)}
+        </View>
+      )}
+    </View>
+  );
+}
+
 /** One row of the transcript, at the width content stops growing at. */
 export function ChatRowView(props: {
   row: ChatRow;
@@ -285,6 +384,7 @@ export function ChatRowView(props: {
   font: string;
   wide: boolean;
   onToggleTool: () => void;
+  onAnswerApproval: (id: string, approved: boolean) => void;
 }) {
   const colors = props.colors;
   const content = (() => {
@@ -299,6 +399,16 @@ export function ChatRowView(props: {
         return <NoticeRowView row={props.row} colors={colors} />;
       case "summary":
         return <SummaryRowView row={props.row} colors={colors} />;
+      case "approval": {
+        const approval = props.row;
+        return (
+          <ApprovalRowView
+            row={approval}
+            colors={colors}
+            onAnswer={(approved) => props.onAnswerApproval(approval.id, approved)}
+          />
+        );
+      }
     }
   })();
   if (content === null) return null;

@@ -3,7 +3,7 @@
 // backend is Rust (`ext/pi-gpui-native`, over `crates/pi-core`), the same code
 // the gpui build links.
 
-import { ErrorBoundary, mount, Picker, signal, Text, View } from "nsh";
+import { ErrorBoundary, keymap, mount, Picker, signal, Storage, Text, View } from "nsh";
 import { Window } from "nsh/desktop";
 import { Backend, Session } from "pi-gpui-native";
 
@@ -76,6 +76,15 @@ function applyEvent(rows: ChatRow[], event: any): ChatRow[] {
       return next;
     case "failed":
       next.push({ kind: "notice", tone: "error", text: event.text } as ChatRow);
+      return next;
+    case "approval":
+      next.push({
+        kind: "approval",
+        id: event.id,
+        prompt: event.prompt,
+        detail: event.detail ?? undefined,
+        effect: event.effect ?? "other",
+      } as ChatRow);
       return next;
     case "denied":
       next.push({
@@ -152,6 +161,19 @@ function App() {
     codeFont: string;
     codeSize: number;
   };
+  const readExtensions = () => {
+    try {
+      const bundles = JSON.parse(Backend.extensions());
+      return {
+        installed: bundles.installed ?? [],
+        official: bundles.official ?? [],
+      };
+    } catch {
+      return { installed: [], official: [] };
+    }
+  };
+  const extensions = signal(readExtensions());
+
   const settings = signal<SettingsState>({
     theme: stored.theme,
     uiFont: stored.uiFont,
@@ -163,6 +185,8 @@ function App() {
     appVersion: "0.2.17",
     octetVersion: Backend.octetVersion(),
     pluginCount: 0,
+    installedExtensions: extensions().installed,
+    officialExtensions: extensions().official,
   });
 
   // The docks: which are open, and which panel each shows.
@@ -253,6 +277,18 @@ function App() {
   };
   const workspaces = signal<WorkspaceEntry[]>(loadWorkspaces());
   const activeSession = signal<string | undefined>(undefined);
+  const renaming = signal<string | undefined>(undefined);
+  const renameDraft = signal("");
+
+  // The names the user gave sessions, kept in the app's own storage.
+  const names = signal<Record<string, string>>({});
+  Storage.getItem("session-names")
+    .then((stored) => {
+      if (stored) names.set(JSON.parse(stored));
+    })
+    .catch(() => {
+      // Nothing saved yet.
+    });
 
   // The right dock's contents, read from the workspace when a session opens.
   const files = signal<FileEntry[]>([]);
@@ -322,6 +358,49 @@ function App() {
   // The open tabs, in order.
   const tabs = signal<Tab[]>([]);
 
+  // A strip under the tab bar for what the app has to say: a failure, or what
+  // just happened. Dismissed by its own button.
+  const notice = signal<{ tone: "info" | "warning" | "error"; text: string } | undefined>(
+    undefined,
+  );
+
+  // What the composer shows about the run: the model, its thinking level, and
+  // how much of the context window is used.
+  const modelName = signal("octet");
+  const thinking = signal<string | undefined>(undefined);
+  const usage = signal(0);
+  const usageDetail = signal<{
+    contextTokens?: number;
+    contextWindow?: number;
+    input?: number;
+    output?: number;
+    cost?: number;
+  }>({});
+  const usageOpen = signal(false);
+  const pickerOpen = signal(false);
+  const models = signal<{ id: string; name: string; provider: string }[]>([]);
+
+  // octet's catalog, read once for the model picker.
+  try {
+    models.set(JSON.parse(Backend.models()));
+  } catch {
+    models.set([]);
+  }
+
+  const refreshUsage = () => {
+    const session = live.current;
+    if (!session) return;
+    try {
+      const totals = JSON.parse(session.usage());
+      usageDetail.set(totals);
+      const used = totals.contextTokens ?? 0;
+      const window = totals.contextWindow ?? 0;
+      usage.set(window > 0 ? Math.min(1, used / window) : 0);
+    } catch {
+      // A session that has not written yet has no usage.
+    }
+  };
+
   // Drains the live session's events while a run is going. One timer, cleared
   // when the turn ends.
   const startPolling = () => {
@@ -347,13 +426,82 @@ function App() {
         if (event.kind === "turn_finished" || event.kind === "failed") finished = true;
       }
       rows.set(next);
+      refreshUsage();
       if (finished) {
         running.set(false);
         clearInterval(poll.handle);
         poll.handle = 0;
+        const failure = events.find((event) => event.kind === "failed");
+        if (failure) notice.set({ tone: "error", text: failure.text });
       }
     }, 120) as unknown as number;
   };
+
+  // Switching to the n-th open tab, and starting a session on a project: the
+  // shortcuts and the buttons both use these.
+  const openTab = (index: number) => {
+    const tab = tabs()[index];
+    if (!tab) return;
+    activeSession.set(tab.id);
+    page.set("chat");
+    rows.set(readTranscript(tab.id));
+  };
+
+  const newSession = (path: string) => {
+    rows.set([]);
+    page.set("chat");
+    live.current = null;
+    const session = new Session();
+    const file = session.start(path, "", "");
+    live.current = session;
+    activeSession.set(file);
+    tabs.set([
+      ...tabs(),
+      { id: file, workspace: path, title: "New session", status: "ready" },
+    ]);
+  };
+
+  // The app's shortcuts, as `src/hub.rs` and `src/chat.rs` bind them.
+  keymap.bind({
+    "mod+,": () => page.set("settings"),
+    "mod+b": () => leftDock.set(!leftDock()),
+    "mod+r": () => rightDock.set(!rightDock()),
+    "mod+n": () => {
+      const workspace = workspaces()[0]?.path;
+      if (workspace) newSession(workspace);
+    },
+    "mod+w": () => {
+      const id = activeSession();
+      if (!id) return;
+      tabs.set(tabs().filter((tab) => tab.id !== id));
+      activeSession.set(undefined);
+      rows.set([]);
+    },
+    "mod+shift+e": () => detailsExpanded.set(!detailsExpanded()),
+    "mod+shift+r": () => workspaces.set(loadWorkspaces()),
+    "mod+shift+f": () => page.set("search"),
+    "mod+shift+m": () => pickerOpen.set(!pickerOpen()),
+    "escape": () => {
+      if (page() !== "chat") {
+        page.set("chat");
+        return;
+      }
+      if (running()) {
+        live.current?.cancel();
+        running.set(false);
+        notice.set({ tone: "warning", text: "Run stopped." });
+      }
+    },
+    "mod+1": () => openTab(0),
+    "mod+2": () => openTab(1),
+    "mod+3": () => openTab(2),
+    "mod+4": () => openTab(3),
+    "mod+5": () => openTab(4),
+    "mod+6": () => openTab(5),
+    "mod+7": () => openTab(6),
+    "mod+8": () => openTab(7),
+    "mod+9": () => openTab(8),
+  });
 
   const status = (): ChatStatus => (running() ? "busy" : "ready");
   const pageTitle = () =>
@@ -421,19 +569,7 @@ function App() {
                   ),
                 );
               }}
-              onNewSession={(path) => {
-                rows.set([]);
-                page.set("chat");
-                live.current = null;
-                const session = new Session();
-                const file = session.start(path, "", "");
-                live.current = session;
-                activeSession.set(file);
-                tabs.set([
-                  ...tabs(),
-                  { id: file, workspace: path, title: "New session", status: "ready" },
-                ]);
-              }}
+              onNewSession={newSession}
               onRemoveWorkspace={(path) => {
                 workspaces.set(workspaces().filter((entry) => entry.path !== path));
               }}
@@ -445,6 +581,39 @@ function App() {
                   entry.sessions.some((session) => session.id === id),
                 )?.path;
                 if (workspace) loadDock(workspace);
+              }}
+              renaming={renaming()}
+              renameDraft={renameDraft()}
+              onStartRename={(id) => {
+                renaming.set(id);
+                renameDraft.set(
+                  workspaces()
+                    .flatMap((entry) => entry.sessions)
+                    .find((session) => session.id === id)?.title ?? "",
+                );
+              }}
+              onRenameDraft={(text) => renameDraft.set(text)}
+              onCommitRename={() => {
+                const id = renaming();
+                const name = renameDraft().trim();
+                if (!id || name.length === 0) {
+                  renaming.set(undefined);
+                  return;
+                }
+                const next = { ...names(), [id]: name };
+                names.set(next);
+                Storage.setItem("session-names", JSON.stringify(next)).catch(() => {
+                  // Storage refused; the name still holds for this run.
+                });
+                workspaces.set(
+                  workspaces().map((entry) => ({
+                    ...entry,
+                    sessions: entry.sessions.map((session) =>
+                      session.id === id ? { ...session, title: name } : session,
+                    ),
+                  })),
+                );
+                renaming.set(undefined);
               }}
               onToggleHidden={(path) => {
                 workspaces.set(
@@ -498,20 +667,35 @@ function App() {
               section={section()}
               state={settings()}
               onSelectSection={(next) => section.set(next)}
-              onSetTheme={(theme) => settings.set({ ...settings(), theme })}
-              onStepAgentSize={(delta) =>
-                settings.set({
-                  ...settings(),
-                  agentSize: Math.min(32, Math.max(8, settings().agentSize + delta)),
-                })
-              }
-              onStepCodeSize={(delta) =>
-                settings.set({
-                  ...settings(),
-                  codeSize: Math.min(32, Math.max(8, settings().codeSize + delta)),
-                })
-              }
+              onSetTheme={(theme) => {
+                settings.set({ ...settings(), theme });
+                Backend.setSetting("theme", JSON.stringify(theme));
+              }}
+              onStepAgentSize={(delta) => {
+                const agentSize = Math.min(32, Math.max(8, settings().agentSize + delta));
+                settings.set({ ...settings(), agentSize });
+                Backend.setSetting("agent_font_size", String(agentSize));
+              }}
+              onStepCodeSize={(delta) => {
+                const codeSize = Math.min(32, Math.max(8, settings().codeSize + delta));
+                settings.set({ ...settings(), codeSize });
+                Backend.setSetting("buffer_font_size", String(codeSize));
+              }}
               onOpenSettingsFile={() => Backend.openFile(settings().settingsPath)}
+              onExtensionAction={(action, id) => {
+                const result = Backend.extensionAction(action, id);
+                const next = readExtensions();
+                extensions.set(next);
+                settings.set({
+                  ...settings(),
+                  installedExtensions: next.installed,
+                  officialExtensions: next.official,
+                });
+                notice.set({
+                  tone: result.includes("failed") ? "error" : "info",
+                  text: result,
+                });
+              }}
               onClose={closePage}
             />
           ) : activeSession() === undefined ? (
@@ -529,6 +713,16 @@ function App() {
               backend="octet"
               wide={false}
               sessionId={activeSession()}
+              onAnswerApproval={(id, approved) => {
+                live.current?.respond(id, approved);
+                rows.set(
+                  rows().map((row) =>
+                    row.kind === "approval" && row.id === id
+                      ? { ...row, answered: approved }
+                      : row,
+                  ),
+                );
+              }}
               onToggleRow={(index) => {
                 const next = rows().slice();
                 const row = next[index];
@@ -544,8 +738,20 @@ function App() {
                 ready: true,
                 running: running(),
                 pending: false,
-                model: "octet",
-                usage: 0,
+                model: modelName(),
+                thinking: thinking(),
+                usage: usage(),
+                usageDetail: usageDetail(),
+                usageOpen: usageOpen(),
+                onToggleUsage: () => usageOpen.set(!usageOpen()),
+                models: models(),
+                pickerOpen: pickerOpen(),
+                onTogglePicker: () => pickerOpen.set(!pickerOpen()),
+                onPickModel: (id) => {
+                  const picked = models().find((model) => model.id === id);
+                  if (picked) modelName.set(picked.name);
+                  pickerOpen.set(false);
+                },
                 canCompact: rows().length > 0,
                 compacting: false,
                 onChangeText: (text) => draft.set(text),
@@ -559,6 +765,11 @@ function App() {
                     const session = new Session();
                     session.start(workspace, activeSession() ?? "", "");
                     live.current = session;
+                    const levels = JSON.parse(session.reasoningLevels()) as {
+                      label: string;
+                      value: string;
+                    }[];
+                    thinking.set(levels[0]?.label);
                   }
                   if (!live.current.prompt(text, steering)) return;
                   rows.set([...rows(), { kind: "user", text, steering } as ChatRow]);

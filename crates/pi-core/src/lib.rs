@@ -13,3 +13,8 @@ pub mod settings;
 pub use tokio;
 pub mod diff;
 pub mod session_search;
+
+/// The octet crates this one links, so a front end can name their types
+/// without resolving a second copy.
+pub use octet_agent;
+pub use octet_ai;
