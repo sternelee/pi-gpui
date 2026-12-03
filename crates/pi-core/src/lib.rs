@@ -23,3 +23,4 @@ pub mod highlight;
 pub mod file_tree;
 pub mod tree;
 pub mod plugins;
+pub mod plugin_form;

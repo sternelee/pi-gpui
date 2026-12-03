@@ -19,6 +19,11 @@ import { Placeholder } from "./src/views/Placeholder";
 import { SettingsPage, type SettingsSection, type SettingsState } from "./src/views/SettingsPage";
 import { SearchPage, type SearchHit } from "./src/views/SearchPage";
 import { SessionTree, type TreeLine } from "./src/views/SessionTree";
+import {
+  PluginPromptCard,
+  type FormAnswer,
+  type Prompt as PluginPrompt,
+} from "./src/views/PluginPrompt";
 import type { ChatRow } from "./src/views/ChatRows";
 
 /** What the main column shows. */
@@ -184,6 +189,20 @@ function App() {
     }[];
     errors: string[];
   }>({ commands: [], settings: [], errors: [] });
+
+  // The questions plugins are waiting on, and what the user has given so far.
+  const prompts = signal<PluginPrompt[]>([]);
+  const promptValues = signal<Record<string, string>>({});
+  const promptRevealed = signal<Record<string, boolean>>({});
+  const promptAnswers = signal<Record<string, FormAnswer[]>>({});
+
+  const readPrompts = () => {
+    try {
+      prompts.set(JSON.parse(plugins.prompts()));
+    } catch {
+      prompts.set([]);
+    }
+  };
 
   const readPlugins = () => {
     try {
@@ -478,6 +497,7 @@ function App() {
       }
       rows.set(next);
       refreshUsage();
+      readPrompts();
       if (finished) {
         running.set(false);
         clearInterval(poll.handle);

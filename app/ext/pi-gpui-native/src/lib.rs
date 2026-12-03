@@ -646,6 +646,81 @@ impl Plugins {
         }
     }
 
+    /// The questions plugins are waiting on: id, the tool call it belongs to,
+    /// and, for a form, its questions.
+    pub fn prompts(&self) -> String {
+        let host = self.host.lock().unwrap();
+        let rows: Vec<serde_json::Value> = host
+            .prompts()
+            .iter()
+            .map(|prompt| {
+                serde_json::json!({
+                    "pluginId": prompt.plugin_id,
+                    "id": prompt.id,
+                    "callId": prompt.call_id,
+                    "title": prompt.title,
+                    "description": prompt.description,
+                    "placeholder": prompt.placeholder,
+                    "submitLabel": prompt.submit_label,
+                    "secret": prompt.secret,
+                    "form": prompt.form.as_ref().map(|form| {
+                        serde_json::json!({
+                            "questions": form.questions.iter().map(|question| {
+                                serde_json::json!({
+                                    "id": question.id,
+                                    "title": question.title,
+                                    "description": question.description,
+                                    "multiple": question.multiple,
+                                    "allowText": question.allow_text,
+                                    "required": question.required,
+                                    "placeholder": question.placeholder,
+                                    "options": question.options.iter().map(|option| {
+                                        serde_json::json!({
+                                            "label": option.label,
+                                            "description": option.description,
+                                        })
+                                    }).collect::<Vec<_>>(),
+                                })
+                            }).collect::<Vec<_>>(),
+                        })
+                    }),
+                })
+            })
+            .collect();
+        serde_json::Value::Array(rows).to_string()
+    }
+
+    /// Answers a `prompt.input`: the text goes to the plugin, never to the
+    /// transcript.
+    pub fn answer_prompt(&self, plugin_id: String, id: String, value: String) -> String {
+        self.answer(plugin_id, id, pi_core::plugins::Answer::Text(value))
+    }
+
+    /// Answers a `prompt.form`: `answers` is JSON, one entry per question.
+    pub fn answer_form(&self, plugin_id: String, id: String, answers: String) -> String {
+        let Ok(answers) = serde_json::from_str::<serde_json::Value>(&answers) else {
+            return "answers must be JSON".to_owned();
+        };
+        self.answer(plugin_id, id, pi_core::plugins::Answer::Form(answers))
+    }
+
+    /// Cancels a prompt: the plugin learns nobody is answering.
+    pub fn cancel_prompt(&self, plugin_id: String, id: String) -> String {
+        self.answer(
+            plugin_id,
+            id,
+            pi_core::plugins::Answer::Cancelled {
+                answers: None,
+                closed: false,
+            },
+        )
+    }
+
+    /// A tool call ended: its questions have nobody to answer anymore.
+    pub fn close_prompts_for_call(&self, call_id: String) {
+        self.host.lock().unwrap().close_prompts_for_call(&call_id);
+    }
+
     /// Starts the plugins that asked to start with the app.
     pub fn start_startup(&self) {
         self.host.lock().unwrap().start_startup_plugins();
@@ -1003,6 +1078,16 @@ fn inline_json(inline: &pi_core::markdown::Inline) -> serde_json::Value {
             "link": style.link,
         })).collect::<Vec<_>>(),
     })
+}
+
+impl Plugins {
+    fn answer(&self, plugin_id: String, id: String, answer: pi_core::plugins::Answer) -> String {
+        let mut host = self.host.lock().unwrap();
+        match host.answer_prompt(&plugin_id, &id, answer) {
+            Ok(()) => String::new(),
+            Err(error) => error,
+        }
+    }
 }
 
 /// `#rrggbb` as three channels.

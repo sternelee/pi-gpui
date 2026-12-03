@@ -372,6 +372,38 @@ fn check_keybinding(keys: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// A question a plugin asked inside a tool call.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Prompt {
+    pub plugin_id: String,
+    pub id: String,
+    /// The tool call the question belongs to, so it can sit in that row.
+    pub call_id: String,
+    pub title: String,
+    pub description: Option<String>,
+    pub placeholder: String,
+    pub submit_label: String,
+    /// Typed text is shown as dots and never copied.
+    pub secret: bool,
+    /// The questions of a `prompt.form`; `None` for a text field.
+    pub form: Option<crate::plugin_form::PromptForm>,
+}
+
+/// How a prompt ended.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Answer {
+    /// The text of a `prompt.input`.
+    Text(String),
+    /// The `answers` of a `prompt.form`.
+    Form(Value),
+    /// No answer. `answers` is what a form had so far; `closed` tells the
+    /// plugin nobody waits for an answer anymore (the tool call ended).
+    Cancelled {
+        answers: Option<Value>,
+        closed: bool,
+    },
+}
+
 /// A running plugin process, or why it is not running.
 enum State {
     Stopped,
@@ -399,6 +431,8 @@ pub struct Host {
     plugins: Vec<Loaded>,
     /// Manifests that could not be read, with the reason.
     errors: Vec<String>,
+    /// Questions plugins are waiting on, oldest first.
+    prompts: Vec<Prompt>,
 }
 
 /// What a plugin said, as the UI reads it.
@@ -431,7 +465,11 @@ impl Host {
                 Err(error) => errors.push(error),
             }
         }
-        Host { plugins, errors }
+        Host {
+            plugins,
+            errors,
+            prompts: Vec::new(),
+        }
     }
 
     /// The manifests that could not be read.
@@ -535,6 +573,123 @@ impl Host {
         }
     }
 
+    /// The questions plugins are waiting on, oldest first.
+    pub fn prompts(&self) -> &[Prompt] {
+        &self.prompts
+    }
+
+    /// Answers one question and tells the plugin. The answer goes only to the
+    /// plugin: a secret typed here never reaches the transcript.
+    pub fn answer_prompt(&mut self, plugin_id: &str, id: &str, answer: Answer) -> Result<(), String> {
+        let Some(position) = self
+            .prompts
+            .iter()
+            .position(|prompt| prompt.plugin_id == plugin_id && prompt.id == id)
+        else {
+            return Err(format!("no open prompt \"{id}\" from \"{plugin_id}\""));
+        };
+        let prompt = self.prompts.remove(position);
+        let params = match answer {
+            Answer::Text(value) => serde_json::json!({ "id": prompt.id, "value": value }),
+            Answer::Form(answers) => serde_json::json!({ "id": prompt.id, "answers": answers }),
+            Answer::Cancelled { answers, closed } => {
+                let mut params =
+                    serde_json::json!({ "id": prompt.id, "cancelled": true, "closed": closed });
+                if let Some(answers) = answers {
+                    params["answers"] = answers;
+                }
+                params
+            }
+        };
+        self.send(
+            &prompt.plugin_id,
+            serde_json::json!({ "method": "prompt.result", "params": params }),
+        )
+    }
+
+    /// A tool call ended: its questions have nobody to answer anymore.
+    pub fn close_prompts_for_call(&mut self, call_id: &str) {
+        let open: Vec<(String, String)> = self
+            .prompts
+            .iter()
+            .filter(|prompt| prompt.call_id == call_id)
+            .map(|prompt| (prompt.plugin_id.clone(), prompt.id.clone()))
+            .collect();
+        for (plugin_id, id) in open {
+            let _ = self.answer_prompt(
+                &plugin_id,
+                &id,
+                Answer::Cancelled {
+                    answers: None,
+                    closed: true,
+                },
+            );
+        }
+    }
+
+    /// Reads a `prompt.input` or `prompt.form` a plugin sent.
+    fn open_prompt(&mut self, plugin_id: &str, params: &Value, is_form: bool) {
+        let text = |key: &str| {
+            params[key]
+                .as_str()
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(str::to_string)
+        };
+        let (Some(id), Some(call_id)) = (text("id"), text("callId")) else {
+            return;
+        };
+        let form = match is_form
+            .then(|| crate::plugin_form::PromptForm::parse(params))
+            .transpose()
+        {
+            Ok(form) => form,
+            Err(error) => {
+                // The plugin's tool is waiting: tell it the form will not show.
+                let _ = self.send(
+                    plugin_id,
+                    serde_json::json!({
+                        "method": "prompt.result",
+                        "params": { "id": id, "cancelled": true, "error": error },
+                    }),
+                );
+                return;
+            }
+        };
+        let secret = !is_form && params["secret"].as_bool().unwrap_or(false);
+        let prompt = Prompt {
+            plugin_id: plugin_id.to_string(),
+            title: text("title").unwrap_or_else(|| {
+                if is_form {
+                    String::new()
+                } else {
+                    "Input".to_string()
+                }
+            }),
+            description: text("description"),
+            placeholder: text("placeholder").unwrap_or_else(|| {
+                if secret {
+                    "Paste or type the value".to_string()
+                } else {
+                    "Type your answer".to_string()
+                }
+            }),
+            submit_label: text("submitLabel").unwrap_or_else(|| "Submit".to_string()),
+            secret,
+            form,
+            id,
+            call_id,
+        };
+        match self
+            .prompts
+            .iter_mut()
+            .find(|open| open.plugin_id == plugin_id && open.id == prompt.id)
+        {
+            Some(open) => *open = prompt,
+            None => self.prompts.push(prompt),
+        }
+    }
+
     /// The messages that arrived since the last call.
     pub fn drain(&mut self) -> Vec<Event> {
         let mut events = Vec::new();
@@ -570,6 +725,30 @@ impl Host {
                 }
             }
         }
+        // A prompt is the host's to track: the UI draws what `prompts()`
+        // returns, not the raw message.
+        events.retain(|event| {
+            let Event::Record { plugin_id, message } = event else {
+                return true;
+            };
+            match message["method"].as_str() {
+                Some("prompt.input") => {
+                    self.open_prompt(plugin_id, &message["params"], false);
+                    false
+                }
+                Some("prompt.form") => {
+                    self.open_prompt(plugin_id, &message["params"], true);
+                    false
+                }
+                Some("prompt.close") => {
+                    let id = message["params"]["id"].as_str().unwrap_or_default();
+                    self.prompts
+                        .retain(|prompt| !(prompt.plugin_id == *plugin_id && prompt.id == id));
+                    false
+                }
+                _ => true,
+            }
+        });
         events
     }
 }
