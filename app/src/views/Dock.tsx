@@ -117,8 +117,6 @@ export function Dock(props: {
   onShowPanel: (kind: PanelKind) => void;
   onSearchSessions?: () => void;
   onAddWorkspace?: () => void;
-  /** Sits on its edge of the window, over the main column. */
-  floating?: boolean;
   children: any;
 }) {
   return (
@@ -126,11 +124,7 @@ export function Dock(props: {
       style={{
         width: props.width,
         flexShrink: 0,
-        position: props.floating ? "absolute" : undefined,
-        top: props.floating ? 0 : undefined,
-        height: props.floating ? "100%" : undefined,
-        left: props.floating && props.side === "left" ? 0 : undefined,
-        right: props.floating && props.side === "right" ? 0 : undefined,
+        height: "100%",
         backgroundColor: props.colors.panelBackground,
         borderRightWidth: props.side === "left" ? 1 : 0,
         borderLeftWidth: props.side === "right" ? 1 : 0,

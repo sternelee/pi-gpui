@@ -3,7 +3,7 @@
 // backend is Rust (`ext/pi-gpui-native`, over `crates/pi-core`), the same code
 // the gpui build links.
 
-import { ErrorBoundary, keymap, mount, Picker, signal, Storage, Text, View } from "nsh";
+import { computed, ErrorBoundary, keymap, mount, Picker, signal, Storage, Text, View } from "nsh";
 import { Window } from "nsh/desktop";
 import { Backend, Plugins, Session } from "pi-gpui-native";
 
@@ -178,7 +178,9 @@ function App() {
   const colors: ThemeColors = dark() ? AYU_DARK : AYU_LIGHT;
 
   // What the main column shows, and the settings page's own state.
-  const page = signal<Page>("settings");
+  // As the hub opens: the chat page, whose placeholder says how to start. The
+  // settings page is a layer over it (⌘,), not where the app begins.
+  const page = signal<Page>("chat");
   const section = signal<SettingsSection>("Appearance");
   // Read once from Rust: the settings file, and where things live.
   const stored = JSON.parse(Backend.settings()) as {
@@ -800,6 +802,103 @@ function App() {
     page.set("chat");
   };
 
+  // The composer's props, computed again when what they read changes: the view
+  // below hands each of them on as an attribute, and an attribute expression
+  // reads its value again only when what it names changes.
+  const composerProps = computed(() => ({
+            text: draft(),
+            placeholder: "Describe a task. Enter sends it, Shift+Enter adds a line.",
+            // The tree takes the keyboard while it is open, so its own
+            // keys are not read as typing.
+            focused: !treeOpen(),
+            ready: true,
+            running: running(),
+            pending: false,
+            model: modelName(),
+            modelId: modelId(),
+            thinking: thinking(),
+            thinkingLevels: thinkingLevels(),
+            thinkingValue: thinkingValue(),
+            thinkingOpen: thinkingOpen(),
+            onToggleThinking: () => thinkingOpen.set(!thinkingOpen()),
+            onPickThinking: (value: string) => {
+      const session = live.current;
+      if (!session) return;
+      thinkingOpen.set(false);
+      if (!session.setReasoning(value)) {
+      notice.set({ tone: "error", text: "Could not change the thinking level." });
+      return;
+      }
+      readChips(session);
+            },
+            usage: usage(),
+            usageDetail: usageDetail(),
+            usageOpen: usageOpen(),
+            onToggleUsage: () => usageOpen.set(!usageOpen()),
+            models: models(),
+            pluginCommands: pluginCatalog()
+      .commands.filter((command) => command.inComposer)
+      .map((command) => ({
+      id: command.id,
+      title: command.title,
+      icon: command.icon,
+      active: false,
+      })),
+            onRunPluginCommand: (id: string) => {
+      const error = plugins.runCommand(
+      id,
+      workspaces()[0]?.path ?? "",
+      activeSession() ?? "",
+      );
+      if (error) notice.set({ tone: "error", text: error });
+            },
+            pickerOpen: pickerOpen(),
+            onTogglePicker: () => pickerOpen.set(!pickerOpen()),
+            onPickModel: (id: string) => {
+      pickerOpen.set(false);
+      const session = live.current;
+      // No session yet: the choice is what the first one starts on.
+      if (!session) {
+      modelId.set(id);
+      modelName.set(modelNameOf(id));
+      return;
+      }
+      const level = session.setModel(id);
+      if (!level) {
+      notice.set({ tone: "error", text: `Could not switch to ${id}.` });
+      return;
+      }
+      readChips(session);
+            },
+            canCompact: rows().length > 0,
+            compacting: false,
+            slashCommands: slashMatches(),
+            slashHighlight: slashHighlight(),
+            onPickSlash: acceptSlash,
+            onChangeText: (text: string) => {
+      draft.set(text);
+      slashHighlight.set(0);
+            },
+            onSubmit: submitDraft,
+            onStop: () => {
+      live.current?.cancel();
+      running.set(false);
+            },
+            onAskAgain: () => {
+      rows.set([
+      ...rows(),
+      {
+        kind: "notice",
+        tone: "info",
+        text: "Approvals are asked for again.",
+      } as ChatRow,
+      ]);
+            },
+            onCompact: () => {
+      live.current?.compact();
+            },
+  }));
+
   return (
     <View
       style={{
@@ -830,12 +929,21 @@ function App() {
         onReloadSessions={() => workspaces.set(loadWorkspaces())}
       />
 
-      <View style={{ flex: 1, width: "100%", minHeight: 0, position: "relative" }}>
+      {/* The docks sit beside the main column, as in the hub: a row, the left
+          dock, the column, the right dock. */}
+      <View
+        style={{
+          flex: 1,
+          width: "100%",
+          minHeight: 0,
+          flexDirection: "row",
+          position: "relative",
+        }}
+      >
         {leftDock() ? (
           <Dock
             colors={colors}
             side="left"
-            floating
             width={LEFT_DOCK_WIDTH}
             panels={["sessions"]}
             active={leftPanel()}
@@ -1031,99 +1139,7 @@ function App() {
                   rows.set(next);
                 }
               }}
-              composer={{
-                text: draft(),
-                placeholder: "Describe a task. Enter sends it, Shift+Enter adds a line.",
-                // The tree takes the keyboard while it is open, so its own
-                // keys are not read as typing.
-                focused: !treeOpen(),
-                ready: true,
-                running: running(),
-                pending: false,
-                model: modelName(),
-                modelId: modelId(),
-                thinking: thinking(),
-                thinkingLevels: thinkingLevels(),
-                thinkingValue: thinkingValue(),
-                thinkingOpen: thinkingOpen(),
-                onToggleThinking: () => thinkingOpen.set(!thinkingOpen()),
-                onPickThinking: (value) => {
-                  const session = live.current;
-                  if (!session) return;
-                  thinkingOpen.set(false);
-                  if (!session.setReasoning(value)) {
-                    notice.set({ tone: "error", text: "Could not change the thinking level." });
-                    return;
-                  }
-                  readChips(session);
-                },
-                usage: usage(),
-                usageDetail: usageDetail(),
-                usageOpen: usageOpen(),
-                onToggleUsage: () => usageOpen.set(!usageOpen()),
-                models: models(),
-                pluginCommands: pluginCatalog()
-                  .commands.filter((command) => command.inComposer)
-                  .map((command) => ({
-                    id: command.id,
-                    title: command.title,
-                    icon: command.icon,
-                    active: false,
-                  })),
-                onRunPluginCommand: (id) => {
-                  const error = plugins.runCommand(
-                    id,
-                    workspaces()[0]?.path ?? "",
-                    activeSession() ?? "",
-                  );
-                  if (error) notice.set({ tone: "error", text: error });
-                },
-                pickerOpen: pickerOpen(),
-                onTogglePicker: () => pickerOpen.set(!pickerOpen()),
-                onPickModel: (id) => {
-                  pickerOpen.set(false);
-                  const session = live.current;
-                  // No session yet: the choice is what the first one starts on.
-                  if (!session) {
-                    modelId.set(id);
-                    modelName.set(modelNameOf(id));
-                    return;
-                  }
-                  const level = session.setModel(id);
-                  if (!level) {
-                    notice.set({ tone: "error", text: `Could not switch to ${id}.` });
-                    return;
-                  }
-                  readChips(session);
-                },
-                canCompact: rows().length > 0,
-                compacting: false,
-                slashCommands: slashMatches(),
-                slashHighlight: slashHighlight(),
-                onPickSlash: acceptSlash,
-                onChangeText: (text) => {
-                  draft.set(text);
-                  slashHighlight.set(0);
-                },
-                onSubmit: submitDraft,
-                onStop: () => {
-                  live.current?.cancel();
-                  running.set(false);
-                },
-                onAskAgain: () => {
-                  rows.set([
-                    ...rows(),
-                    {
-                      kind: "notice",
-                      tone: "info",
-                      text: "Approvals are asked for again.",
-                    } as ChatRow,
-                  ]);
-                },
-                onCompact: () => {
-                  live.current?.compact();
-                },
-              }}
+              composer={composerProps()}
             />
           )}
         </View>
@@ -1132,7 +1148,6 @@ function App() {
           <Dock
             colors={colors}
             side="right"
-            floating
             width={RIGHT_DOCK_WIDTH}
             panels={["files", "diff"]}
             active={rightPanel()}

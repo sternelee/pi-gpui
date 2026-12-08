@@ -111,7 +111,50 @@ export function ChatView(props: {
           </Scroll>
         )}
       </View>
-      <Composer colors={colors} font={props.font} wide={props.wide} {...props.composer} />
+      {/* Every prop here, not `{...props.composer}`: a spread of an object
+          keeps the values it had when it was first drawn, while attributes
+          read again when what they name changes. */}
+      <Composer
+        colors={colors}
+        font={props.font}
+        wide={props.wide}
+        text={props.composer.text}
+        placeholder={props.composer.placeholder}
+        focused={props.composer.focused}
+        ready={props.composer.ready}
+        running={props.composer.running}
+        pending={props.composer.pending}
+        activity={props.composer.activity}
+        allowed={props.composer.allowed}
+        model={props.composer.model}
+        modelId={props.composer.modelId}
+        thinking={props.composer.thinking}
+        thinkingLevels={props.composer.thinkingLevels}
+        thinkingValue={props.composer.thinkingValue}
+        thinkingOpen={props.composer.thinkingOpen}
+        onToggleThinking={props.composer.onToggleThinking}
+        onPickThinking={props.composer.onPickThinking}
+        usage={props.composer.usage}
+        usageDetail={props.composer.usageDetail}
+        usageOpen={props.composer.usageOpen}
+        onToggleUsage={props.composer.onToggleUsage}
+        models={props.composer.models}
+        pluginCommands={props.composer.pluginCommands}
+        onRunPluginCommand={props.composer.onRunPluginCommand}
+        pickerOpen={props.composer.pickerOpen}
+        onTogglePicker={props.composer.onTogglePicker}
+        onPickModel={props.composer.onPickModel}
+        slashCommands={props.composer.slashCommands}
+        slashHighlight={props.composer.slashHighlight}
+        onPickSlash={props.composer.onPickSlash}
+        canCompact={props.composer.canCompact}
+        compacting={props.composer.compacting}
+        onChangeText={props.composer.onChangeText}
+        onSubmit={props.composer.onSubmit}
+        onStop={props.composer.onStop}
+        onAskAgain={props.composer.onAskAgain}
+        onCompact={props.composer.onCompact}
+      />
     </View>
   );
 }

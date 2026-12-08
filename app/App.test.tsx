@@ -6,8 +6,24 @@ import { expect, open, test } from "nsh/test";
 // text both change as it is used, so neither names it for long.
 const FIELD = "id:composer-input";
 
+/** Opens the settings page, which the app draws beside the docks. */
+const settings = (app: { keyboard: { press: (keys: string) => Promise<void> } }) =>
+  app.keyboard.press("mod+,");
+
+/** Opens the app as a window: the phone-sized default is too narrow for the
+ * dock and the page to sit beside each other. */
+const openApp = () => open("./App.tsx", { width: 1280, height: 860 });
+
+test("opens on the chat page", async () => {
+  const app = await openApp();
+  // No session is open, so the placeholder says how to start one.
+  expect(app.texts()).toContain("Pick a session on the left or start a new one");
+  expect(app.texts()).not.toContain("Appearance");
+});
+
 test("draws the settings page", async () => {
-  const app = await open("./App.tsx");
+  const app = await openApp();
+  await settings(app);
   for (const section of ["Appearance", "Fonts", "Plugins", "Extensions", "About"]) {
     expect(app.texts()).toContain(section);
   }
@@ -17,7 +33,8 @@ test("draws the settings page", async () => {
 });
 
 test("switches to another section", async () => {
-  const app = await open("./App.tsx");
+  const app = await openApp();
+  await settings(app);
   await app.press("Fonts");
   expect(app.texts()).toContain("Interface font");
   expect(app.texts()).toContain(".SystemUIFont");
@@ -25,7 +42,8 @@ test("switches to another section", async () => {
 });
 
 test("the about section names the build", async () => {
-  const app = await open("./App.tsx");
+  const app = await openApp();
+  await settings(app);
   await app.press("About");
   expect(app.texts()).toContain("0.2.17");
   expect(app.texts()).toContain("0.10.7");
@@ -33,12 +51,13 @@ test("the about section names the build", async () => {
 });
 
 test("the sidebar lists octet's projects", async () => {
-  const app = await open("./App.tsx");
+  const app = await openApp();
   expect(app.texts()).toContain("Sessions");
 });
 
 test("every section draws its rows", async () => {
-  const app = await open("./App.tsx");
+  const app = await openApp();
+  await settings(app);
   await app.press("Plugins");
   expect(app.texts()).toContain("PLUGIN SETTINGS");
   await app.press("Extensions");
@@ -204,6 +223,17 @@ test("a message that is not a command is sent as one", async () => {
   expect(app.texts()).toContain("rows:");
   await app.submit(FIELD);
   expect(app.texts()).toContain("sent:message:hello");
+});
+
+test("a session opens with the message field, and `/` offers commands", async () => {
+  const app = await openApp();
+  // The sidebar lists the project's sessions; the first one opens its chat.
+  await app.press("hi");
+  await app.type(FIELD, "/");
+  expect(app.texts()).toContain("/compact");
+  expect(app.texts()).toContain("/tree");
+  await app.keyboard.press("escape");
+  expect(app.texts()).not.toContain("/compact");
 });
 
 test("a tool call's session link is checked", async () => {
