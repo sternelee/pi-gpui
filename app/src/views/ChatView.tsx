@@ -53,7 +53,14 @@ export function ChatView(props: {
     activity?: string;
     allowed?: string;
     model: string;
+    /** The catalog id behind the name, for the picker's mark. */
+    modelId: string;
     thinking?: string;
+    thinkingLevels: { label: string; value: string }[];
+    thinkingValue?: string;
+    thinkingOpen: boolean;
+    onToggleThinking: () => void;
+    onPickThinking: (value: string) => void;
     usage: number;
     usageDetail: { contextTokens?: number; contextWindow?: number; input?: number; output?: number; cost?: number };
     usageOpen: boolean;

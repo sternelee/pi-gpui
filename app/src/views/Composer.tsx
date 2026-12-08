@@ -73,29 +73,44 @@ function ModelChip(props: {
   model: string;
   thinking?: string;
   onPress?: () => void;
+  onPressThinking?: () => void;
 }) {
   const colors = props.colors;
   return (
-    <View
-      style={{
-        flexDirection: "row",
-        alignItems: "center",
-        gap: 4,
-        height: 22,
-        paddingHorizontal: 6,
-        borderRadius: 5,
-        cursor: "pointer",
-      }}
-      onPress={props.onPress}
-    >
-      <Icon name="Sparkle" colors={colors} size="xsmall" color="muted" />
-      <Text style={{ fontSize: 11, color: colors.textMuted, numberOfLines: 1 }}>
-        {props.model}
-      </Text>
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
+      <View
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 4,
+          height: 22,
+          paddingHorizontal: 6,
+          borderRadius: 5,
+          cursor: "pointer",
+        }}
+        onPress={props.onPress}
+      >
+        <Icon name="Sparkle" colors={colors} size="xsmall" color="muted" />
+        <Text style={{ fontSize: 11, color: colors.textMuted, numberOfLines: 1 }}>
+          {props.model}
+        </Text>
+        <Icon name="ChevronDown" colors={colors} size="xsmall" color="placeholder" />
+      </View>
       {props.thinking ? (
-        <Text style={{ fontSize: 11, color: colors.textPlaceholder }}>· {props.thinking}</Text>
+        <View
+          style={{
+            height: 22,
+            paddingHorizontal: 4,
+            borderRadius: 5,
+            alignItems: "center",
+            justifyContent: "center",
+            cursor: "pointer",
+          }}
+          onPress={props.onPressThinking}
+        >
+          <Text style={{ fontSize: 11, color: colors.textPlaceholder }}>{props.thinking}</Text>
+        </View>
       ) : null}
-      <Icon name="ChevronDown" colors={colors} size="xsmall" color="placeholder" />
     </View>
   );
 }
@@ -200,6 +215,69 @@ function ModelPicker(props: {
   );
 }
 
+/** The thinking picker: the levels this model accepts, one row each. */
+function ThinkingPicker(props: {
+  colors: ThemeColors;
+  levels: { label: string; value: string }[];
+  selected?: string;
+  onPick: (value: string) => void;
+  onClose: () => void;
+}) {
+  const colors = props.colors;
+  return (
+    <View
+      style={{
+        position: "absolute",
+        bottom: 34,
+        left: 0,
+        width: 200,
+        maxHeight: 240,
+        borderRadius: 6,
+        borderWidth: 1,
+        borderColor: colors.border,
+        backgroundColor: colors.elevatedSurfaceBackground,
+        overflow: "hidden",
+      }}
+    >
+      <Scroll style={{ maxHeight: 240, padding: 4 }}>
+        {props.levels.map((level) => {
+          const selected = level.value === props.selected;
+          return (
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 6,
+                height: 26,
+                paddingHorizontal: 6,
+                borderRadius: 4,
+                backgroundColor: selected ? colors.ghostElementSelected : "transparent",
+                cursor: "pointer",
+              }}
+              onPress={() => {
+                props.onPick(level.value);
+                props.onClose();
+              }}
+            >
+              <Text
+                style={{
+                  flex: 1,
+                  fontSize: LABEL_SIZE.small,
+                  color: selected ? colors.text : colors.textMuted,
+                  numberOfLines: 1,
+                }}
+              >
+                {level.label}
+              </Text>
+              {selected ? <Icon name="Check" colors={colors} size="xsmall" color="accent" /> : null}
+            </View>
+          );
+        })}
+      </Scroll>
+    </View>
+  );
+}
+
 /** What the ring stands for: the tokens in, out, and left. */
 function UsagePanel(props: {
   colors: ThemeColors;
@@ -250,7 +328,15 @@ export function Composer(props: {
   activity?: string;
   allowed?: string;
   model: string;
+  /** The catalog id of the model above, for the picker's mark. */
+  modelId: string;
   thinking?: string;
+  /** The levels the model accepts; empty when it has no thinking control. */
+  thinkingLevels: { label: string; value: string }[];
+  thinkingValue?: string;
+  thinkingOpen: boolean;
+  onToggleThinking: () => void;
+  onPickThinking: (value: string) => void;
   usage: number;
   usageDetail: { contextTokens?: number; contextWindow?: number; input?: number; output?: number; cost?: number };
   usageOpen: boolean;
@@ -309,22 +395,6 @@ export function Composer(props: {
             opacity: props.ready ? 1 : 0.6,
           }}
         >
-          {props.usageOpen ? (
-            <UsagePanel
-              colors={colors}
-              usage={props.usageDetail}
-              onClose={props.onToggleUsage}
-            />
-          ) : null}
-          {props.pickerOpen ? (
-            <ModelPicker
-              colors={colors}
-              models={props.models}
-              selected={props.model}
-              onPick={props.onPickModel}
-              onClose={props.onTogglePicker}
-            />
-          ) : null}
           {/* The field itself: it grows with the text up to ten lines. */}
           <View
             style={{
@@ -374,6 +444,7 @@ export function Composer(props: {
                 model={props.model}
                 thinking={props.thinking}
                 onPress={props.onTogglePicker}
+                onPressThinking={props.onToggleThinking}
               />
               <UsageRing
                 colors={colors}
@@ -429,6 +500,33 @@ export function Composer(props: {
               />
             </View>
           </View>
+
+          {/* The menus sit over the field, so they are drawn last. */}
+          {props.usageOpen ? (
+            <UsagePanel
+              colors={colors}
+              usage={props.usageDetail}
+              onClose={props.onToggleUsage}
+            />
+          ) : null}
+          {props.pickerOpen ? (
+            <ModelPicker
+              colors={colors}
+              models={props.models}
+              selected={props.modelId}
+              onPick={props.onPickModel}
+              onClose={props.onTogglePicker}
+            />
+          ) : null}
+          {props.thinkingOpen && props.thinkingLevels.length > 0 ? (
+            <ThinkingPicker
+              colors={colors}
+              levels={props.thinkingLevels}
+              selected={props.thinkingValue}
+              onPick={props.onPickThinking}
+              onClose={props.onToggleThinking}
+            />
+          ) : null}
         </View>
       </View>
     </View>

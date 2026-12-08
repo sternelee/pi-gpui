@@ -460,6 +460,12 @@ function App() {
   }>({});
   const usageOpen = signal(false);
   const pickerOpen = signal(false);
+  // The model chip: the catalog id behind the name, and the thinking level
+  // the session is on (octet's selector, not the label).
+  const modelId = signal("");
+  const thinkingLevels = signal<{ label: string; value: string }[]>([]);
+  const thinkingValue = signal<string | undefined>(undefined);
+  const thinkingOpen = signal(false);
   const models = signal<{ id: string; name: string; provider: string }[]>([]);
 
   // octet's catalog, read once for the model picker.
@@ -468,6 +474,24 @@ function App() {
   } catch {
     models.set([]);
   }
+
+  const modelNameOf = (id: string) =>
+    models().find((model) => model.id === id)?.name ?? id;
+
+  // Both chips, read back from the session: heartbeats do not carry them.
+  const readChips = (session: any) => {
+    try {
+      const id = session.model();
+      modelId.set(id);
+      modelName.set(modelNameOf(id));
+      thinkingLevels.set(JSON.parse(session.reasoningLevels()));
+      const value = session.reasoning();
+      thinkingValue.set(value);
+      thinking.set(thinkingLevels().find((level) => level.value === value)?.label);
+    } catch {
+      // A session that has not answered yet keeps the last chips.
+    }
+  };
 
   const refreshUsage = () => {
     const session = live.current;
@@ -503,11 +527,17 @@ function App() {
       if (events.length === 0) return;
       let next = rows();
       let finished = false;
+      let chips = false;
       for (const event of events) {
+        if (event.kind === "model" || event.kind === "reasoning") {
+          chips = true;
+          continue;
+        }
         next = applyEvent(next, event);
         if (event.kind === "turn_finished" || event.kind === "failed") finished = true;
       }
       rows.set(next);
+      if (chips) readChips(session);
       refreshUsage();
       readPrompts();
       if (finished) {
@@ -535,8 +565,9 @@ function App() {
     page.set("chat");
     live.current = null;
     const session = new Session();
-    const file = session.start(path, "", "");
+    const file = session.start(path, "", modelId());
     live.current = session;
+    readChips(session);
     activeSession.set(file);
     tabs.set([
       ...tabs(),
@@ -858,7 +889,22 @@ function App() {
                 running: running(),
                 pending: false,
                 model: modelName(),
+                modelId: modelId(),
                 thinking: thinking(),
+                thinkingLevels: thinkingLevels(),
+                thinkingValue: thinkingValue(),
+                thinkingOpen: thinkingOpen(),
+                onToggleThinking: () => thinkingOpen.set(!thinkingOpen()),
+                onPickThinking: (value) => {
+                  const session = live.current;
+                  if (!session) return;
+                  thinkingOpen.set(false);
+                  if (!session.setReasoning(value)) {
+                    notice.set({ tone: "error", text: "Could not change the thinking level." });
+                    return;
+                  }
+                  readChips(session);
+                },
                 usage: usage(),
                 usageDetail: usageDetail(),
                 usageOpen: usageOpen(),
@@ -883,9 +929,20 @@ function App() {
                 pickerOpen: pickerOpen(),
                 onTogglePicker: () => pickerOpen.set(!pickerOpen()),
                 onPickModel: (id) => {
-                  const picked = models().find((model) => model.id === id);
-                  if (picked) modelName.set(picked.name);
                   pickerOpen.set(false);
+                  const session = live.current;
+                  // No session yet: the choice is what the first one starts on.
+                  if (!session) {
+                    modelId.set(id);
+                    modelName.set(modelNameOf(id));
+                    return;
+                  }
+                  const level = session.setModel(id);
+                  if (!level) {
+                    notice.set({ tone: "error", text: `Could not switch to ${id}.` });
+                    return;
+                  }
+                  readChips(session);
                 },
                 canCompact: rows().length > 0,
                 compacting: false,
@@ -898,13 +955,9 @@ function App() {
                     const workspace = workspaces()[0]?.path ?? "";
                     if (!workspace) return;
                     const session = new Session();
-                    session.start(workspace, activeSession() ?? "", "");
+                    session.start(workspace, activeSession() ?? "", modelId());
                     live.current = session;
-                    const levels = JSON.parse(session.reasoningLevels()) as {
-                      label: string;
-                      value: string;
-                    }[];
-                    thinking.set(levels[0]?.label);
+                    readChips(session);
                   }
                   if (!live.current.prompt(text, steering)) return;
                   rows.set([...rows(), { kind: "user", text, steering } as ChatRow]);

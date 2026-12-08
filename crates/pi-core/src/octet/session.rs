@@ -25,6 +25,8 @@ enum Command {
     Compact { instructions: Option<String> },
     /// Changes the reasoning level of the running agent.
     Reason(String),
+    /// Switches the model the next request goes to, keeping the session.
+    Model(String),
     /// Copies the branch up to an entry (`None`: the whole session) into a
     /// new session file, which the UI then opens.
     Fork {
@@ -83,6 +85,12 @@ impl SessionHandle {
         self.send(Command::Reason(value.into()))
     }
 
+    /// Switches to another catalog model between runs. octet keeps the
+    /// session, its tools and its history; only the route changes.
+    pub fn set_model(&self, id: impl Into<String>) -> Result<(), String> {
+        self.send(Command::Model(id.into()))
+    }
+
     /// Copies the branch ending at `checkpoint` (the whole session when
     /// `None`) into `to`. The file is octet's, so the UI opens it as a
     /// session like any other. `editor` is the user message the fork cuts
@@ -138,8 +146,11 @@ pub fn start(config: SessionConfig) -> (SessionHandle, UnboundedReceiver<OctetEv
             config.workspace.display(),
             config.session_file.display()
         );
-        // A reasoning level picked while a turn runs is applied when it ends.
+        // A reasoning level or model picked while a turn runs is applied when
+        // it ends: octet changes either between runs.
         let mut pending_reasoning: Option<String> = None;
+        let mut pending_model: Option<String> = None;
+        let mut config = config;
         while let Some(command) = commands.next().await {
             let prompt = match command {
                 Command::Prompt(prompt) => prompt,
@@ -162,6 +173,24 @@ pub fn start(config: SessionConfig) -> (SessionHandle, UnboundedReceiver<OctetEv
                         Err(error) => report(
                             &mut events,
                             OctetEvent::Failed(format!("could not set the thinking level: {error}")),
+                        ),
+                    }
+                    continue;
+                }
+                Command::Model(id) => {
+                    match select_model(&mut agent, &mut config, &id) {
+                        Ok(()) => {
+                            // The new model may accept other levels than the
+                            // old one, so the level it starts on goes out too.
+                            report(
+                                &mut events,
+                                OctetEvent::Reasoning(reasoning_value(&agent)),
+                            );
+                            report(&mut events, OctetEvent::Model { id });
+                        }
+                        Err(error) => report(
+                            &mut events,
+                            OctetEvent::Failed(format!("could not switch model: {error}")),
                         ),
                     }
                     continue;
@@ -303,11 +332,15 @@ pub fn start(config: SessionConfig) -> (SessionHandle, UnboundedReceiver<OctetEv
                                 ),
                             );
                         }
-                        // The level is applied between turns: the agent is
-                        // borrowed by the running turn, and a mid-request
-                        // change would not reach the request under way.
+                        // The level and the model are applied between turns:
+                        // the agent is borrowed by the running turn, and a
+                        // mid-request change would not reach the request under
+                        // way.
                         Some(Command::Reason(value)) => {
                             pending_reasoning = Some(value);
+                        }
+                        Some(Command::Model(id)) => {
+                            pending_model = Some(id);
                         }
                         Some(Command::Usage) => {
                             report(
@@ -321,6 +354,21 @@ pub fn start(config: SessionConfig) -> (SessionHandle, UnboundedReceiver<OctetEv
                 }
             };
             drop(run);
+            if let Some(id) = pending_model.take() {
+                match select_model(&mut agent, &mut config, &id) {
+                    Ok(()) => {
+                        report(
+                            &mut events,
+                            OctetEvent::Reasoning(reasoning_value(&agent)),
+                        );
+                        report(&mut events, OctetEvent::Model { id });
+                    }
+                    Err(error) => report(
+                        &mut events,
+                        OctetEvent::Failed(format!("could not switch model: {error}")),
+                    ),
+                }
+            }
             if let Some(value) = pending_reasoning.take() {
                 match agent.set_reasoning(crate::octet::reasoning::config(&value)) {
                     Ok(()) => report(&mut events, OctetEvent::Reasoning(value)),
@@ -362,7 +410,7 @@ fn reason_kind(reason: &FinishReason) -> Reason {
 
 /// The reasoning selection this model starts on: `Off` when it accepts it,
 /// otherwise the model's own default (or first advertised choice).
-fn initial_reasoning(model: &octet_ai::Model) -> octet_ai::ReasoningConfig {
+pub fn initial_reasoning(model: &octet_ai::Model) -> octet_ai::ReasoningConfig {
     let off = octet_ai::ReasoningConfig::Off;
     match &model.spec.capabilities.reasoning {
         None => off,
@@ -371,6 +419,28 @@ fn initial_reasoning(model: &octet_ai::Model) -> octet_ai::ReasoningConfig {
             .default_selection()
             .unwrap_or(octet_ai::ReasoningConfig::Off),
     }
+}
+
+/// Moves the agent to another catalog model, between runs. octet appends the
+/// choice to the session itself, so the file remembers it.
+fn select_model(agent: &mut Agent, config: &mut SessionConfig, id: &str) -> Result<(), String> {
+    let model = crate::octet::models::resolve(id)?;
+    let reasoning = initial_reasoning(&model);
+    let label = reasoning.provider_value().unwrap_or("off").to_string();
+    agent
+        .select_model_at_idle(model.clone(), reasoning, label)
+        .map_err(|error| error.to_string())?;
+    config.model = model;
+    Ok(())
+}
+
+/// The selector the agent is thinking at, as the picker names it.
+fn reasoning_value(agent: &Agent) -> String {
+    agent
+        .reasoning()
+        .provider_value()
+        .unwrap_or("off")
+        .to_string()
 }
 
 fn build_agent(config: &SessionConfig) -> Result<Agent, String> {
@@ -472,6 +542,58 @@ fn translate(event: AgentEvent) -> Vec<OctetEvent> {
             }]
         }
         _ => Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod model_switch_tests {
+    use super::*;
+
+    fn config(model: &str, directory: &std::path::Path) -> SessionConfig {
+        SessionConfig {
+            workspace: directory.to_path_buf(),
+            session_file: directory.join("session.jsonl"),
+            system: String::new(),
+            model: crate::octet::models::resolve(model).expect("a catalog model"),
+        }
+    }
+
+    #[test]
+    fn a_switch_moves_the_agent_and_keeps_the_session_file() {
+        let directory = std::env::temp_dir().join(format!(
+            "pi-gpui-model-switch-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).expect("a temp directory");
+        let mut config = config("gpt-4o-mini", &directory);
+        let file = config.session_file.clone();
+        let mut agent = build_agent(&config).expect("an agent");
+
+        select_model(&mut agent, &mut config, "claude-fable-5").expect("a switch");
+
+        assert_eq!(agent.model().spec.id.0, "claude-fable-5");
+        assert_eq!(config.model.spec.id.0, "claude-fable-5");
+        assert!(!reasoning_value(&agent).is_empty());
+        assert!(file.exists(), "the switch writes to the same session file");
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn an_unknown_model_is_not_switched() {
+        let directory = std::env::temp_dir().join(format!(
+            "pi-gpui-model-unknown-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).expect("a temp directory");
+        let mut config = config("gpt-4o-mini", &directory);
+        let mut agent = build_agent(&config).expect("an agent");
+
+        assert!(select_model(&mut agent, &mut config, "no-such-model").is_err());
+        assert_eq!(agent.model().spec.id.0, "gpt-4o-mini");
+
+        let _ = std::fs::remove_dir_all(&directory);
     }
 }
 

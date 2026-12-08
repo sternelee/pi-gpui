@@ -155,6 +155,10 @@ pub enum OctetEvent {
     Usage(history::Totals),
     /// The reasoning level the agent is now using.
     Reasoning(String),
+    /// The agent switched to another model; the session is unchanged.
+    Model {
+        id: String,
+    },
     /// A fork was written: a new session file the UI opens, and the user
     /// message the fork cut before (back to the composer).
     Forked {
@@ -378,6 +382,7 @@ pub fn debug_turn(prompt: String) {
             | OctetEvent::Compacted
             | OctetEvent::Usage(_)
             | OctetEvent::Reasoning(_)
+            | OctetEvent::Model { .. }
             | OctetEvent::Forked { .. } => {}
         }
     }

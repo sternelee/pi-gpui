@@ -826,6 +826,8 @@ struct Live {
     events: futures::channel::mpsc::UnboundedReceiver<pi_core::octet::OctetEvent>,
     file: PathBuf,
     model: pi_core::octet_ai::Model,
+    /// The selector the agent is thinking at, as the picker names it.
+    reasoning: String,
     /// Cards octet is waiting on, by tool call id.
     approvals: std::collections::BTreeMap<String, pi_core::octet::ApprovalRequest>,
 }
@@ -875,11 +877,16 @@ impl Session {
             model: model.clone(),
         };
         let (handle, events) = pi_core::octet::session::start(config);
+        let reasoning = pi_core::octet::session::initial_reasoning(&model)
+            .provider_value()
+            .unwrap_or("off")
+            .to_string();
         *self.inner.lock().unwrap() = Some(Live {
             handle,
             events,
             file: file.clone(),
             model,
+            reasoning,
             approvals: std::collections::BTreeMap::new(),
         });
         file.display().to_string()
@@ -924,8 +931,21 @@ impl Session {
         };
         let mut out = Vec::new();
         while let Ok(event) = live.events.try_recv() {
-            if let pi_core::octet::OctetEvent::Approval(request) = &event {
-                live.approvals.insert(request.id.clone(), request.clone());
+            match &event {
+                pi_core::octet::OctetEvent::Approval(request) => {
+                    live.approvals.insert(request.id.clone(), request.clone());
+                }
+                // The runtime applied a switch the UI asked for: its model and
+                // level are the ones the next request is built from.
+                pi_core::octet::OctetEvent::Model { id } => {
+                    if let Ok(model) = pi_core::octet::models::resolve(id) {
+                        live.model = model;
+                    }
+                }
+                pi_core::octet::OctetEvent::Reasoning(value) => {
+                    live.reasoning = value.clone();
+                }
+                _ => {}
             }
             out.push(event_json(event));
         }
@@ -975,10 +995,56 @@ impl Session {
 
     /// Sets the session's thinking level.
     pub fn set_reasoning(&self, value: String) -> bool {
+        let mut guard = self.inner.lock().unwrap();
+        let Some(live) = guard.as_mut() else {
+            return false;
+        };
+        if live.handle.set_reasoning(value.clone()).is_err() {
+            return false;
+        }
+        live.reasoning = value;
+        true
+    }
+
+    /// Switches the session to another catalog model, between runs, and
+    /// returns the level it starts on (empty: the switch did not go out).
+    pub fn set_model(&mut self, id: String) -> String {
+        let mut guard = self.inner.lock().unwrap();
+        let Some(live) = guard.as_mut() else {
+            return String::new();
+        };
+        let Ok(model) = pi_core::octet::models::resolve(&id) else {
+            return String::new();
+        };
+        if live.handle.set_model(id).is_err() {
+            return String::new();
+        }
+        // octet applies the switch at its next idle point, on the level this
+        // model starts on; the UI shows the same pair until the events agree.
+        live.model = model;
+        live.reasoning = pi_core::octet::session::initial_reasoning(&live.model)
+            .provider_value()
+            .unwrap_or("off")
+            .to_string();
+        live.reasoning.clone()
+    }
+
+    /// The model the session answers with, as a catalog id.
+    pub fn model(&self) -> String {
         let guard = self.inner.lock().unwrap();
         guard
             .as_ref()
-            .is_some_and(|live| live.handle.set_reasoning(value).is_ok())
+            .map(|live| live.model.spec.id.0.clone())
+            .unwrap_or_default()
+    }
+
+    /// The thinking level the session is on, as the picker names it.
+    pub fn reasoning(&self) -> String {
+        let guard = self.inner.lock().unwrap();
+        guard
+            .as_ref()
+            .map(|live| live.reasoning.clone())
+            .unwrap_or_default()
     }
 
     /// The approval cards octet is waiting on: id, prompt, detail, and which
@@ -1055,6 +1121,8 @@ fn event_json(event: pi_core::octet::OctetEvent) -> serde_json::Value {
             "duration": duration_ms,
         }),
         OctetEvent::TurnFinished => serde_json::json!({ "kind": "turn_finished" }),
+        OctetEvent::Model { id } => serde_json::json!({ "kind": "model", "id": id }),
+        OctetEvent::Reasoning(value) => serde_json::json!({ "kind": "reasoning", "value": value }),
         OctetEvent::Failed(error) => serde_json::json!({ "kind": "failed", "text": error }),
         OctetEvent::Approval(request) => serde_json::json!({
             "kind": "approval",

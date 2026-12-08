@@ -122,6 +122,23 @@ test("a plugin asks, and the answer goes back", async () => {
   expect(texts).toContain("formReply:form received");
 });
 
+test("the model and thinking chips are live", async () => {
+  const app = await open("./src/views/Chips.probe.tsx");
+  // The chip names the current model and its level.
+  expect(app.texts()).toContain("Alpha 1");
+  expect(app.texts()).toContain("Off");
+  // The thinking chip opens the levels the model accepts.
+  await app.press("Off");
+  expect(app.texts()).toContain("High");
+  await app.press("High");
+  expect(app.texts()).toContain("picked:thinking:high");
+  // The model chip opens the catalog, and the pick reaches the caller.
+  await app.press("Alpha 1");
+  expect(app.texts()).toContain("Beta 2");
+  await app.press("Beta 2");
+  expect(app.texts()).toContain("picked:model:beta-2");
+});
+
 test("a tool call's session link is checked", async () => {
   const app = await open("./src/views/Links.probe.tsx");
   const texts = app.texts();

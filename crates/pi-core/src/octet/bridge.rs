@@ -71,6 +71,8 @@ impl Bridge {
             OctetEvent::Usage(_) => Vec::new(),
             // The picker shows the level; the transcript says nothing.
             OctetEvent::Reasoning(_) => Vec::new(),
+            // The chips show the model; the transcript says nothing.
+            OctetEvent::Model { .. } => Vec::new(),
             // The UI opens the new file; nothing belongs in this transcript.
             OctetEvent::Forked { .. } => Vec::new(),
             // The tool row and the approval card already say what happened; a
