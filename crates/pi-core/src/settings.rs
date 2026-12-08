@@ -183,31 +183,37 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    const FILE: &str = r#"{
+  // "system" follows the system
+  "theme": "system",
+  "agent_font_size": 14,
+}"#;
+
     #[test]
-    fn default_file_parses_to_defaults() {
-        assert_eq!(parse(DEFAULT_FILE), Ok(Settings::default()));
+    fn jsonc_becomes_json_without_moving_text() {
+        let stripped = strip_jsonc(FILE);
+        let value: Value = serde_json::from_str(&stripped).expect("valid JSON");
+        assert_eq!(value["theme"], "system");
+        assert_eq!(value["agent_font_size"], 14);
+        // Comments and a trailing comma become blanks, so offsets stay put.
+        assert_eq!(stripped.len(), FILE.len());
     }
 
     #[test]
-    fn invalid_values_fall_back_one_by_one() {
-        let settings =
-            parse(r#"{ "theme": 7, "agent_font_size": 16, "buffer_font_size": "big" }"#).unwrap();
-        assert_eq!(settings.theme, THEME_SYSTEM);
-        assert_eq!(settings.agent_font_size, 16.);
-        assert_eq!(settings.buffer_font_size, 12.);
-        assert!(parse("{ broken").is_err());
+    fn comment_markers_inside_strings_survive() {
+        let stripped = strip_jsonc(r#"{ "url": "https://example.com//x" }"#);
+        let value: Value = serde_json::from_str(&stripped).unwrap();
+        assert_eq!(value["url"], "https://example.com//x");
     }
 
     #[test]
     fn setting_a_value_keeps_comments_and_other_keys() {
-        let updated = set_top_level_value(DEFAULT_FILE, "theme", &json!("Ayu Light"));
+        let updated = set_top_level_value(FILE, "theme", &json!("Ayu Light"));
         assert!(updated.contains(r#""theme": "Ayu Light""#));
         assert!(updated.contains("// \"system\" follows the system"));
-        assert_eq!(parse(&updated).unwrap().theme, THEME_LIGHT);
-
-        let sized = set_top_level_value(&updated, "agent_font_size", &json!(16));
-        assert_eq!(parse(&sized).unwrap().agent_font_size, 16.);
-        assert_eq!(sized.len(), updated.len());
+        let value: Value = serde_json::from_str(&strip_jsonc(&updated)).unwrap();
+        assert_eq!(value["theme"], "Ayu Light");
+        assert_eq!(value["agent_font_size"], 14);
     }
 
     #[test]

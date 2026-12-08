@@ -197,9 +197,26 @@ fn to_rgb(color: SyntectColor) -> Rgb {
 mod tests {
     use super::*;
 
+    fn colors() -> SyntaxColors {
+        SyntaxColors {
+            comment: (2, 3, 4),
+            keyword: (4, 5, 6),
+            string: (7, 8, 9),
+            number: (10, 11, 12),
+            function: (13, 14, 15),
+            r#type: (16, 17, 18),
+            constant: (19, 20, 21),
+            operator: (22, 23, 24),
+            punctuation: None,
+            property: (25, 26, 27),
+            tag: (28, 29, 30),
+            attribute: (31, 32, 33),
+        }
+    }
+
     #[test]
     fn rust_keywords_strings_and_comments_get_colors() {
-        let colors = SyntaxColors::github_dark();
+        let colors = colors();
         let code = "// note\nfn main() { let s = \"hi\"; }\n";
         let highlights = highlight(code, Some("rust"), &colors).expect("rust is known");
         let colored = |needle: &str| {
@@ -209,10 +226,10 @@ mod tests {
                 .find(|(range, _)| range.start <= start && start < range.end)
                 .map(|(_, color)| *color)
         };
-        assert_eq!(colored("note"), colors.comment);
-        assert_eq!(colored("fn"), colors.keyword);
-        assert_eq!(colored("hi"), colors.string);
-        assert_eq!(colored("main"), colors.function);
+        assert_eq!(colored("note"), Some(colors.comment));
+        assert_eq!(colored("fn"), Some(colors.keyword));
+        assert_eq!(colored("hi"), Some(colors.string));
+        assert_eq!(colored("main"), Some(colors.function));
         for language in ["ts", "tsx", "toml", "swift", "sh", "py", "json", "diff"] {
             assert!(
                 highlight("x = 1\n", Some(language), &colors).is_some(),

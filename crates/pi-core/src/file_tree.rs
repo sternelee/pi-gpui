@@ -197,3 +197,76 @@ pub fn parse_status(output: &str, root: &Path) -> GitState {
     }
     state
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn root() -> PathBuf {
+        PathBuf::from("/work")
+    }
+
+    #[test]
+    fn a_modified_file_marks_itself_and_its_folders() {
+        let state = parse_status(" M src/main.rs\0", &root());
+        assert_eq!(
+            state.status(&root().join("src/main.rs")),
+            Some(FileStatus::Modified)
+        );
+        assert_eq!(
+            state.status(&root().join("src")),
+            Some(FileStatus::Modified)
+        );
+        assert_eq!(state.status(&root()), None);
+    }
+
+    #[test]
+    fn a_status_letter_picks_the_kind() {
+        let state = parse_status(
+            "A  added.rs\0 D gone.rs\0?? loose.rs\0R  new.rs\0old.rs\0",
+            &root(),
+        );
+        assert_eq!(
+            state.status(&root().join("added.rs")),
+            Some(FileStatus::Added)
+        );
+        assert_eq!(
+            state.status(&root().join("gone.rs")),
+            Some(FileStatus::Deleted)
+        );
+        assert_eq!(
+            state.status(&root().join("loose.rs")),
+            Some(FileStatus::Untracked)
+        );
+        assert_eq!(
+            state.status(&root().join("new.rs")),
+            Some(FileStatus::Renamed)
+        );
+        // The rename's source is consumed, not marked.
+        assert_eq!(state.status(&root().join("old.rs")), None);
+    }
+
+    #[test]
+    fn an_untracked_folder_marks_what_is_inside_it() {
+        let state = parse_status("?? newdir/\0", &root());
+        assert_eq!(
+            state.status(&root().join("newdir/deep/file.rs")),
+            Some(FileStatus::Untracked)
+        );
+        assert_eq!(state.status(&root().join("elsewhere.rs")), None);
+    }
+
+    #[test]
+    fn an_ignored_folder_is_not_a_change() {
+        let state = parse_status("!! target/\0", &root());
+        assert!(state.is_ignored(&root().join("target/debug")));
+        assert_eq!(state.status(&root().join("target/debug")), None);
+    }
+
+    #[test]
+    fn numstat_keeps_text_files_with_changes() {
+        let changes = parse_numstat("3\t1\tsrc/main.rs\0-\t-\tlogo.png\0", &root());
+        assert_eq!(changes.get(&root().join("src/main.rs")), Some(&(3, 1)));
+        assert!(!changes.contains_key(&root().join("logo.png")));
+    }
+}
