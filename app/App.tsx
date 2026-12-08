@@ -15,6 +15,7 @@ import { SessionsPanel, type WorkspaceEntry } from "./src/views/SessionsPanel";
 import { FilesPanel, type FileEntry } from "./src/views/FilesPanel";
 import { DiffPanel, type FileDiff } from "./src/views/DiffPanel";
 import { ChatView } from "./src/views/ChatView";
+import { NoticeBar } from "./src/views/NoticeBar";
 import { Placeholder } from "./src/views/Placeholder";
 import { SettingsPage, type SettingsSection, type SettingsState } from "./src/views/SettingsPage";
 import { SearchPage, type SearchHit } from "./src/views/SearchPage";
@@ -1055,6 +1056,14 @@ function App() {
               activeSession.set(undefined);
             }}
           />
+          {notice() ? (
+            <NoticeBar
+              colors={colors}
+              tone={notice()!.tone}
+              text={notice()!.text}
+              onDismiss={() => notice.set(undefined)}
+            />
+          ) : null}
           {page() === "settings" ? (
             <SettingsPage
               colors={colors}

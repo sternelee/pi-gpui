@@ -236,6 +236,18 @@ test("a session opens with the message field, and `/` offers commands", async ()
   expect(app.texts()).not.toContain("/compact");
 });
 
+test("a command picked with Enter runs in the app", async () => {
+  const app = await openApp();
+  await app.press("hi");
+  await app.type(FIELD, "/comp");
+  await app.keyboard.press("enter");
+  // No run has started yet, so compacting says what it needs first.
+  expect(app.texts()).toContain("Start a session before compacting it.");
+  // The notice stays until it is dismissed, as the hub's does.
+  await app.press("Dismiss");
+  expect(app.texts()).not.toContain("Start a session before compacting it.");
+});
+
 test("a tool call's session link is checked", async () => {
   const app = await open("./src/views/Links.probe.tsx");
   const texts = app.texts();

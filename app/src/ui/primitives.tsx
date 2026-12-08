@@ -141,6 +141,9 @@ function buttonColors(style: ButtonStyle, colors: ThemeColors) {
 /** A button: a label, an optional icon, and one action. */
 export function Button(props: {
   label?: string;
+  /** What a screen reader says for it, for a button drawn as an icon alone. */
+  accessibilityLabel?: string;
+  role?: "button" | "menuitem" | "tab" | "checkbox";
   icon?: any;
   style?: ButtonStyle;
   size?: ButtonSize;
@@ -174,6 +177,10 @@ export function Button(props: {
         opacity: props.disabled ? 0.5 : 1,
       }}
       onPress={interactive ? props.onPress : undefined}
+      accessible
+      accessibilityLabel={props.accessibilityLabel ?? props.label}
+      role={props.role ?? "button"}
+      accessibilityState={{ disabled: props.disabled === true, selected: props.selected === true }}
     >
       {props.icon}
       {props.label !== undefined ? (
@@ -188,6 +195,8 @@ export function Button(props: {
 /** An icon-only button, square at the button height. */
 export function IconButton(props: {
   icon: any;
+  /** What a screen reader says for it, since it has no label of its own. */
+  accessibilityLabel?: string;
   colors: ThemeColors;
   size?: ButtonSize;
   disabled?: boolean;
@@ -197,6 +206,7 @@ export function IconButton(props: {
   return (
     <Button
       icon={props.icon}
+      accessibilityLabel={props.accessibilityLabel}
       colors={props.colors}
       size={props.size}
       square
