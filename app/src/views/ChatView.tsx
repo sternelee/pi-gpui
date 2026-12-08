@@ -71,6 +71,9 @@ export function ChatView(props: {
     pickerOpen: boolean;
     onTogglePicker: () => void;
     onPickModel: (id: string) => void;
+    slashCommands: import("../lib/slash").SlashCommand[];
+    slashHighlight: number;
+    onPickSlash: (command: import("../lib/slash").SlashCommand) => void;
     canCompact: boolean;
     compacting: boolean;
     onChangeText: (text: string) => void;

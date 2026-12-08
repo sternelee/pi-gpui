@@ -3,6 +3,7 @@
 // are fixed, so the drawing and the callbacks can be read back.
 import { mount, signal, Text, View } from "nsh";
 import { AYU_DARK } from "../lib/theme";
+import { matching, runsOnEnter, typedQuery, type SlashCommand } from "../lib/slash";
 import { Composer } from "./Composer";
 
 const MODELS = [
@@ -20,14 +21,33 @@ function Probe() {
   const thinkingOpen = signal(false);
   const pickerOpen = signal(false);
   const picked = signal("");
+  const text = signal("");
+  const sent = signal("");
+
+  // What the app shows for the text: the rows a `/name` matches.
+  const matches = (): SlashCommand[] => {
+    const query = typedQuery(text());
+    return query === undefined ? [] : matching(query);
+  };
+  const accept = (command: SlashCommand) => {
+    if (runsOnEnter(command)) {
+      text.set("");
+      sent.set(`slash:${command.name}`);
+    } else {
+      text.set(`/${command.name} `);
+    }
+  };
 
   return (
     <View style={{ flex: 1 }}>
       <Text>{`picked:${picked()}`}</Text>
+      <Text>{`text:${text()}`}</Text>
+      <Text>{`sent:${sent()}`}</Text>
+      <Text>{`rows:${matches().map((command) => command.name).join(",")}`}</Text>
       <Composer
         colors={AYU_DARK}
         font="System"
-        text=""
+        text={text()}
         placeholder="Describe a task."
         focused={false}
         ready={true}
@@ -45,6 +65,9 @@ function Probe() {
           thinkingValue.set(value);
           picked.set(`thinking:${value}`);
         }}
+        slashCommands={matches()}
+        slashHighlight={0}
+        onPickSlash={accept}
         usage={0}
         usageDetail={{}}
         usageOpen={false}
@@ -60,8 +83,8 @@ function Probe() {
         }}
         canCompact={false}
         compacting={false}
-        onChangeText={() => {}}
-        onSubmit={() => {}}
+        onChangeText={(value) => text.set(value)}
+        onSubmit={() => sent.set(`message:${text()}`)}
         onStop={() => {}}
         onAskAgain={() => {}}
         onCompact={() => {}}

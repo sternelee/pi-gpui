@@ -3,11 +3,13 @@
 // `src/chat.rs` and the field's own metrics in `src/text_input.rs`.
 
 import { Image, Scroll, Text, View } from "nsh";
+import { Input } from "nsh/base";
 import { Icon, Spinner } from "../ui/icons";
 import { IconButton } from "../ui/primitives";
 import { LABEL_SIZE, type ThemeColors } from "../lib/theme";
 import { ICONS } from "../ui/icons";
 import { CONTENT_MAX_WIDTH } from "./ChatRows";
+import type { SlashCommand } from "../lib/slash";
 
 /** The line height of the field, as `LINE_HEIGHT` in `src/text_input.rs`. */
 const LINE_HEIGHT = 22;
@@ -278,6 +280,78 @@ function ThinkingPicker(props: {
   );
 }
 
+/** The slash menu: the commands a `/name` still matches, the highlighted one lit. */
+function SlashMenu(props: {
+  colors: ThemeColors;
+  commands: SlashCommand[];
+  highlight: number;
+  onPick: (command: SlashCommand) => void;
+}) {
+  const colors = props.colors;
+  return (
+    <View
+      style={{
+        position: "absolute",
+        bottom: 34,
+        left: 0,
+        width: 380,
+        maxHeight: 260,
+        borderRadius: 6,
+        borderWidth: 1,
+        borderColor: colors.border,
+        backgroundColor: colors.elevatedSurfaceBackground,
+        overflow: "hidden",
+      }}
+    >
+      <Scroll style={{ maxHeight: 260, padding: 4 }}>
+        {props.commands.map((command, index) => {
+          const selected = index === props.highlight;
+          return (
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 8,
+                height: 30,
+                paddingHorizontal: 6,
+                borderRadius: 4,
+                backgroundColor: selected ? colors.ghostElementSelected : "transparent",
+                cursor: "pointer",
+              }}
+              onPress={() => props.onPick(command)}
+            >
+              <Text style={{ fontSize: LABEL_SIZE.small, color: colors.text }}>
+                {`/${command.name}`}
+              </Text>
+              {command.arguments ? (
+                <Text style={{ fontSize: 11, color: colors.textPlaceholder }}>
+                  {command.arguments}
+                </Text>
+              ) : null}
+              <Text
+                style={{
+                  flex: 1,
+                  fontSize: 11,
+                  color: colors.textMuted,
+                  numberOfLines: 1,
+                  textOverflow: "ellipsis",
+                }}
+              >
+                {command.description}
+              </Text>
+              {command.keys ? (
+                <Text style={{ fontSize: 11, color: colors.textPlaceholder }}>
+                  {command.keys}
+                </Text>
+              ) : null}
+            </View>
+          );
+        })}
+      </Scroll>
+    </View>
+  );
+}
+
 /** What the ring stands for: the tokens in, out, and left. */
 function UsagePanel(props: {
   colors: ThemeColors;
@@ -348,6 +422,10 @@ export function Composer(props: {
   pickerOpen: boolean;
   onTogglePicker: () => void;
   onPickModel: (id: string) => void;
+  /** The commands a `/name` matches, and which of them Enter would run. */
+  slashCommands: SlashCommand[];
+  slashHighlight: number;
+  onPickSlash: (command: SlashCommand) => void;
   canCompact: boolean;
   compacting: boolean;
   onChangeText: (text: string) => void;
@@ -395,38 +473,30 @@ export function Composer(props: {
             opacity: props.ready ? 1 : 0.6,
           }}
         >
-          {/* The field itself: it grows with the text up to ten lines. */}
-          <View
+          {/* The field itself: it grows with the text up to ten lines. Enter
+              sends it; Shift+Enter adds a line. */}
+          <Input
+        testID="composer-input"
+            value={props.text}
+            onChange={(event: { value: string }) => props.onChangeText(event.value)}
+            onSubmit={() => props.onSubmit()}
+            placeholder={props.placeholder}
+            multiline
+            submitBehavior="submit"
+            autoFocus={props.focused}
             style={{
               minHeight: LINE_HEIGHT + 12,
               maxHeight: LINE_HEIGHT * lines + 18,
               paddingHorizontal: 10,
               paddingVertical: 6,
+              fontSize: 14,
+              lineHeight: LINE_HEIGHT,
+              color: colors.text,
+              placeholderColor: colors.textPlaceholder,
+              caretColor: colors.textAccent,
+              fontFamily: props.font,
             }}
-          >
-            {hasText ? (
-              <Text
-                style={{
-                  fontSize: 14,
-                  lineHeight: LINE_HEIGHT,
-                  color: colors.text,
-                  fontFamily: props.font,
-                }}
-              >
-                {props.text}
-              </Text>
-            ) : (
-              <Text
-                style={{
-                  fontSize: 14,
-                  lineHeight: LINE_HEIGHT,
-                  color: colors.textPlaceholder,
-                }}
-              >
-                {props.placeholder}
-              </Text>
-            )}
-          </View>
+          />
 
           {/* Under the field: the model, the ring, compact, then the actions. */}
           <View
@@ -525,6 +595,14 @@ export function Composer(props: {
               selected={props.thinkingValue}
               onPick={props.onPickThinking}
               onClose={props.onToggleThinking}
+            />
+          ) : null}
+          {props.slashCommands.length > 0 ? (
+            <SlashMenu
+              colors={colors}
+              commands={props.slashCommands}
+              highlight={props.slashHighlight}
+              onPick={props.onPickSlash}
             />
           ) : null}
         </View>

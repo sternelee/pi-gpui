@@ -2,6 +2,10 @@
 // a screenshot would make, without a window.
 import { expect, open, test } from "nsh/test";
 
+// The message field, by the id the composer gives it: its placeholder and its
+// text both change as it is used, so neither names it for long.
+const FIELD = "id:composer-input";
+
 test("draws the settings page", async () => {
   const app = await open("./App.tsx");
   for (const section of ["Appearance", "Fonts", "Plugins", "Extensions", "About"]) {
@@ -137,6 +141,69 @@ test("the model and thinking chips are live", async () => {
   expect(app.texts()).toContain("Beta 2");
   await app.press("Beta 2");
   expect(app.texts()).toContain("picked:model:beta-2");
+});
+
+test("a slash opens the command menu", async () => {
+  const app = await open("./src/views/Slash.probe.tsx");
+  await app.type(FIELD, "/");
+  // Every command, in the order the menu lists them.
+  expect(app.texts()).toContain("rows:compact,tree,model,new,session");
+  // The first one is lit until a key moves the light.
+  expect(app.texts()).toContain("lit:compact");
+});
+
+test("a slash narrows to the names it matches", async () => {
+  const app = await open("./src/views/Slash.probe.tsx");
+  await app.type(FIELD, "/mod");
+  expect(app.texts()).toContain("rows:model");
+  expect(app.texts()).toContain("lit:model");
+});
+
+test("the arrows move the light, and Enter runs it", async () => {
+  const app = await open("./src/views/Slash.probe.tsx");
+  await app.type(FIELD, "/");
+  await app.keyboard.press("down");
+  await app.keyboard.press("down");
+  expect(app.texts()).toContain("lit:model");
+  await app.submit(FIELD);
+  expect(app.texts()).toContain("sent:slash:model");
+  // Running a command clears the field.
+  expect(app.texts()).toContain("text:");
+});
+
+test("the light wraps around the list", async () => {
+  const app = await open("./src/views/Slash.probe.tsx");
+  await app.type(FIELD, "/");
+  await app.keyboard.press("up");
+  expect(app.texts()).toContain("lit:session");
+});
+
+test("Tab completes a command that takes arguments", async () => {
+  const app = await open("./src/views/Slash.probe.tsx");
+  await app.type(FIELD, "/comp");
+  await app.keyboard.press("tab");
+  expect(app.texts()).toContain("text:/compact ");
+  // With the arguments to come, the menu is done.
+  expect(app.texts()).toContain("rows:");
+});
+
+test("Escape closes the menu and leaves the text", async () => {
+  const app = await open("./src/views/Slash.probe.tsx");
+  await app.type(FIELD, "/");
+  await app.keyboard.press("escape");
+  expect(app.texts()).toContain("rows:");
+  expect(app.texts()).toContain("text:/");
+  // Dismissed means dismissed: Enter sends what is there.
+  await app.submit(FIELD);
+  expect(app.texts()).toContain("sent:message:/");
+});
+
+test("a message that is not a command is sent as one", async () => {
+  const app = await open("./src/views/Slash.probe.tsx");
+  await app.type(FIELD, "hello");
+  expect(app.texts()).toContain("rows:");
+  await app.submit(FIELD);
+  expect(app.texts()).toContain("sent:message:hello");
 });
 
 test("a tool call's session link is checked", async () => {

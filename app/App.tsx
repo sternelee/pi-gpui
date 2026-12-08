@@ -25,6 +25,15 @@ import {
   type Prompt as PluginPrompt,
 } from "./src/views/PluginPrompt";
 import type { ChatRow, SessionLink } from "./src/views/ChatRows";
+import {
+  COMMAND_NAMES,
+  completion,
+  matching,
+  parse,
+  runsOnEnter,
+  typedQuery,
+  type SlashCommand,
+} from "./src/lib/slash";
 
 /** What the main column shows. */
 type Page = "chat" | "settings" | "search";
@@ -446,6 +455,108 @@ function App() {
     undefined,
   );
 
+  // The slash menu's rows for the text being typed: a `/name` with no
+  // whitespace, minus the text Escape dismissed it for.
+  const slashMatches = (): SlashCommand[] => {
+    if (pickerOpen() || thinkingOpen()) return [];
+    const text = draft();
+    if (slashDismissed() === text) return [];
+    const query = typedQuery(text);
+    return query === undefined ? [] : matching(query);
+  };
+
+  // One of the app's commands, as `run_builtin` in `src/chat.rs` has them.
+  const runSlash = (name: string, args: string) => {
+    switch (name) {
+      case "compact": {
+        const session = live.current;
+        if (!session) {
+          notice.set({ tone: "info", text: "Start a session before compacting it." });
+          return;
+        }
+        if (!session.compact()) {
+          notice.set({ tone: "error", text: "Could not compact." });
+          return;
+        }
+        notice.set({ tone: "info", text: "Compacting…" });
+        startPolling();
+        return;
+      }
+      case "tree":
+        openTree();
+        return;
+      case "model":
+        pickerOpen.set(true);
+        return;
+      case "new": {
+        const workspace = workspaces()[0]?.path;
+        if (workspace) newSession(workspace);
+        return;
+      }
+      case "session":
+        refreshUsage();
+        usageOpen.set(true);
+        return;
+      default:
+        // Not one of ours: it goes to the session as a prompt, as pi's own
+        // commands would.
+        notice.set({ tone: "info", text: `Unknown command: /${name}` });
+    }
+  };
+
+  // Enter or a click on a row: commands with optional arguments run now, the
+  // rest only get their name completed so arguments can follow.
+  const acceptSlash = (command: SlashCommand) => {
+    slashDismissed.set(undefined);
+    slashHighlight.set(0);
+    if (runsOnEnter(command)) {
+      draft.set("");
+      runSlash(command.name, "");
+    } else {
+      draft.set(completion(command));
+    }
+  };
+
+  const moveSlash = (delta: number) => {
+    const count = slashMatches().length;
+    if (count === 0) return;
+    slashHighlight.set((slashHighlight() + delta + count) % count);
+  };
+
+  // What a submitted draft means: a command, or a message.
+  const submitDraft = () => {
+    const matches = slashMatches();
+    if (matches.length > 0) {
+      const command = matches[Math.min(slashHighlight(), matches.length - 1)];
+      if (command) {
+        acceptSlash(command);
+        return;
+      }
+    }
+    const text = draft().trim();
+    if (text.length === 0) return;
+    const command = parse(text);
+    if (command && COMMAND_NAMES.has(command.name)) {
+      draft.set("");
+      runSlash(command.name, command.arguments);
+      return;
+    }
+    const steering = running();
+    if (!live.current) {
+      const workspace = workspaces()[0]?.path ?? "";
+      if (!workspace) return;
+      const session = new Session();
+      session.start(workspace, activeSession() ?? "", modelId());
+      live.current = session;
+      readChips(session);
+    }
+    if (!live.current.prompt(text, steering)) return;
+    rows.set([...rows(), { kind: "user", text, steering } as ChatRow]);
+    draft.set("");
+    running.set(true);
+    startPolling();
+  };
+
   // What the composer shows about the run: the model, its thinking level, and
   // how much of the context window is used.
   const modelName = signal("octet");
@@ -460,6 +571,9 @@ function App() {
   }>({});
   const usageOpen = signal(false);
   const pickerOpen = signal(false);
+  // The slash menu: which command is lit, and the text Escape dismissed it for.
+  const slashHighlight = signal(0);
+  const slashDismissed = signal<string | undefined>(undefined);
   // The model chip: the catalog id behind the name, and the thinking level
   // the session is on (octet's selector, not the label).
   const modelId = signal("");
@@ -596,29 +710,6 @@ function App() {
     "mod+shift+f": () => page.set("search"),
     "mod+shift+m": () => pickerOpen.set(!pickerOpen()),
     "mod+shift+t": () => (treeOpen() ? treeOpen.set(false) : openTree()),
-    "escape": () => {
-      if (treeOpen()) {
-        treeOpen.set(false);
-        return;
-      }
-      if (page() !== "chat") {
-        page.set("chat");
-        return;
-      }
-      if (running()) {
-        live.current?.cancel();
-        running.set(false);
-        notice.set({ tone: "warning", text: "Run stopped." });
-      }
-    },
-    "up": () => {
-      if (treeOpen()) treeSelected.set(Math.max(0, treeSelected() - 1));
-    },
-    "down": () => {
-      if (treeOpen()) {
-        treeSelected.set(Math.min(treeLines().length - 1, treeSelected() + 1));
-      }
-    },
     "enter": () => {
       if (!treeOpen()) return;
       const line = treeLines()[treeSelected()];
@@ -638,6 +729,65 @@ function App() {
     "mod+8": () => openTab(7),
     "mod+9": () => openTab(8),
   });
+
+  // Escape is the app's own, even while the field has the focus: the field
+  // would otherwise take it first and the menu could never close.
+  keymap.bind(
+    {
+      escape: () => {
+        // The slash menu first: Escape closes it without leaving the page.
+        if (slashMatches().length > 0) {
+          slashDismissed.set(draft());
+          return;
+        }
+        if (treeOpen()) {
+          treeOpen.set(false);
+          return;
+        }
+        if (page() !== "chat") {
+          page.set("chat");
+          return;
+        }
+        if (running()) {
+          live.current?.cancel();
+          running.set(false);
+          notice.set({ tone: "warning", text: "Run stopped." });
+        }
+      },
+    },
+    { when: "always" },
+  );
+
+  // The menu's own keys. They fire while the field has the keyboard focus, and
+  // let the key go on afterwards so the caret still moves: a `/name` is one
+  // line, so the caret has nowhere to go.
+  keymap.bind(
+    {
+      up: () => {
+        if (slashMatches().length > 0) {
+          moveSlash(-1);
+          return;
+        }
+        if (treeOpen()) treeSelected.set(Math.max(0, treeSelected() - 1));
+      },
+      down: () => {
+        if (slashMatches().length > 0) {
+          moveSlash(1);
+          return;
+        }
+        if (treeOpen()) {
+          treeSelected.set(Math.min(treeLines().length - 1, treeSelected() + 1));
+        }
+      },
+      tab: () => {
+        const matches = slashMatches();
+        if (matches.length === 0) return;
+        const command = matches[Math.min(slashHighlight(), matches.length - 1)];
+        if (command) draft.set(completion(command));
+      },
+    },
+    { when: "always", passThrough: true },
+  );
 
   const status = (): ChatStatus => (running() ? "busy" : "ready");
   const pageTitle = () =>
@@ -884,7 +1034,9 @@ function App() {
               composer={{
                 text: draft(),
                 placeholder: "Describe a task. Enter sends it, Shift+Enter adds a line.",
-                focused: true,
+                // The tree takes the keyboard while it is open, so its own
+                // keys are not read as typing.
+                focused: !treeOpen(),
                 ready: true,
                 running: running(),
                 pending: false,
@@ -946,25 +1098,14 @@ function App() {
                 },
                 canCompact: rows().length > 0,
                 compacting: false,
-                onChangeText: (text) => draft.set(text),
-                onSubmit: () => {
-                  const text = draft().trim();
-                  if (text.length === 0) return;
-                  const steering = running();
-                  if (!live.current) {
-                    const workspace = workspaces()[0]?.path ?? "";
-                    if (!workspace) return;
-                    const session = new Session();
-                    session.start(workspace, activeSession() ?? "", modelId());
-                    live.current = session;
-                    readChips(session);
-                  }
-                  if (!live.current.prompt(text, steering)) return;
-                  rows.set([...rows(), { kind: "user", text, steering } as ChatRow]);
-                  draft.set("");
-                  running.set(true);
-                  startPolling();
+                slashCommands: slashMatches(),
+                slashHighlight: slashHighlight(),
+                onPickSlash: acceptSlash,
+                onChangeText: (text) => {
+                  draft.set(text);
+                  slashHighlight.set(0);
                 },
+                onSubmit: submitDraft,
                 onStop: () => {
                   live.current?.cancel();
                   running.set(false);
