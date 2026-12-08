@@ -217,7 +217,10 @@ function SessionItem(props: {
             textOverflow: "ellipsis",
             flexShrink: 1,
           }}
-          onPress={props.onRename}
+          // A click opens the session, as the row around it does; renaming is
+          // the row's other action, until the session menu `render_session_menu`
+          // draws has a port of its own.
+          onContextMenu={props.onRename}
         >
           {props.row.title}
         </Text>
