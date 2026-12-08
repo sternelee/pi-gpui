@@ -1,39 +1,67 @@
-// What the file tree gets for a real folder: each entry's git mark and the
-// lines it added and removed, drawn so the test can read them back.
+// The files panel with git's marks and line counts, drawn from a fixed set of
+// entries so the test never depends on this work tree's own state. The git
+// plumbing that produces these numbers is tested in
+// `crates/pi-core/src/file_tree.rs`.
 import { mount, Text, View } from "nsh";
-import { Backend } from "pi-gpui-native";
+import { AYU_DARK } from "../lib/theme";
+import { FilesPanel, type FileEntry } from "./FilesPanel";
 
-// The app's own folder: a git work tree, and a folder inside it whose files
-// the tree marks.
-const WORKSPACE = "/Users/sternelee/www/github/pi-gpui";
-const FOLDER = "/Users/sternelee/www/github/pi-gpui/app/src/views";
-
-const root = JSON.parse(Backend.directory(WORKSPACE, WORKSPACE)) as {
-  name: string;
-  isDir: boolean;
-  status?: string;
-}[];
-const folder = JSON.parse(Backend.directory(FOLDER, WORKSPACE)) as {
-  name: string;
-  status?: string;
-  additions: number;
-  deletions: number;
-}[];
+const ENTRIES: FileEntry[] = [
+  {
+    path: "/project/app",
+    name: "app",
+    isDir: true,
+    depth: 0,
+    expanded: false,
+    status: "modified",
+  },
+  {
+    path: "/project/crates",
+    name: "crates",
+    isDir: true,
+    depth: 0,
+    expanded: true,
+    status: "modified",
+  },
+  {
+    path: "/project/app/main.rs",
+    name: "main.rs",
+    isDir: false,
+    depth: 1,
+    expanded: false,
+    status: "modified",
+    additions: 3,
+    deletions: 1,
+  },
+  {
+    path: "/project/notes.md",
+    name: "notes.md",
+    isDir: false,
+    depth: 0,
+    expanded: false,
+    status: "untracked",
+    additions: 2,
+  },
+  {
+    path: "/project/target",
+    name: "target",
+    isDir: true,
+    depth: 0,
+    expanded: false,
+    ignored: true,
+  },
+];
 
 function Probe() {
-  const marked = root.filter((entry) => entry.status);
-  const untracked = folder.filter((entry) => entry.status === "untracked");
   return (
     <View style={{ flex: 1 }}>
-      <Text>{`root:${root.length}`}</Text>
-      <Text>{`marked:${marked.length}`}</Text>
-      {marked.map((entry) => (
-        <Text>{`${entry.name}|${entry.status}`}</Text>
-      ))}
-      <Text>{`untracked:${untracked.length}`}</Text>
-      {untracked.map((entry) => (
-        <Text>{`${entry.name}|+${entry.additions}`}</Text>
-      ))}
+      <Text>{`entries:${ENTRIES.length}`}</Text>
+      <FilesPanel
+        colors={AYU_DARK}
+        entries={ENTRIES}
+        refreshing={false}
+        onOpen={() => {}}
+      />
     </View>
   );
 }

@@ -73,13 +73,18 @@ test("a diff is highlighted line by line", async () => {
 test("the file tree carries git's marks and line counts", async () => {
   const app = await open("./src/views/FileTree.probe.tsx");
   const texts = app.texts();
-  expect(texts).toContain("app|modified");
-  expect(texts).toContain("crates|modified");
-  const untracked = texts.find((text) => text.startsWith("untracked:"));
-  const count = Number(untracked?.split(":")[1] ?? "0");
-  expect(texts.filter((text) => text.includes("|+") && !text.startsWith("root")).length).toBe(
-    count,
-  );
+  expect(texts).toContain("entries:5");
+  expect(texts).toContain("app");
+  expect(texts).toContain("crates");
+  expect(texts).toContain("main.rs");
+  expect(texts).toContain("notes.md");
+  expect(texts).toContain("target");
+  // Two changed folders draw as modified; the one changed file adds a third.
+  expect(texts.filter((text) => text === "M").length).toBe(3);
+  expect(texts).toContain("U");
+  expect(texts).toContain("+3");
+  expect(texts).toContain("-1");
+  expect(texts).toContain("+2");
 });
 
 test("the session tree draws its branches", async () => {
