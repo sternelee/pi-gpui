@@ -4202,6 +4202,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "pi-core"
+version = "0.2.17"
+dependencies = [
+ "base64 0.23.1",
+ "flate2",
+ "fs2",
+ "futures",
+ "http",
+ "libc",
+ "octet-agent",
+ "octet-ai",
+ "pulldown-cmark",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "syntect",
+ "tar",
+ "tokio",
+ "two-face",
+ "url",
+]
+
+[[package]]
 name = "pi-gpui"
 version = "0.2.17"
 dependencies = [
@@ -4218,6 +4242,7 @@ dependencies = [
  "objc",
  "octet-agent",
  "octet-ai",
+ "pi-core",
  "pulldown-cmark",
  "raw-window-handle",
  "regex",

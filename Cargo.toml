@@ -44,6 +44,10 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png"]
 octet-agent = { git = "https://github.com/skaft-software/octet", tag = "v0.10.7" }
 octet-ai = { git = "https://github.com/skaft-software/octet", tag = "v0.10.7" }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "net", "io-util"] }
+# The backend with no UI in it: the octet bridge, the session store and the
+# Jsonl transport. The nsh app links the same crate, so both front ends read
+# the same code instead of keeping two copies.
+pi-core = { path = "crates/pi-core" }
 # Both already come with gpui; octet endpoint construction reads them directly.
 url = "2"
 http = "1"

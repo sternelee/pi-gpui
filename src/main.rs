@@ -8,17 +8,14 @@ mod dock;
 mod file_tree;
 mod highlight;
 mod hub;
-mod jsonl;
 mod keys;
 mod markdown;
-mod octet;
 mod open_url;
 mod platform;
 mod plugins;
 mod selectable;
 mod session_links;
 mod session_search;
-mod sessions;
 mod settings;
 #[cfg(not(target_os = "macos"))]
 mod single_instance;
@@ -26,6 +23,9 @@ mod text_input;
 mod ui;
 mod updater;
 mod window_frame;
+
+// The backend the nsh app also links; these three modules used to be copies.
+pub use pi_core::{jsonl, octet, sessions};
 
 use std::path::PathBuf;
 

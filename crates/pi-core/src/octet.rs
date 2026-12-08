@@ -229,7 +229,7 @@ pub fn enabled() -> bool {
     )
 }
 
-pub(crate) fn build_model(route: &ModelRoute) -> Model {
+pub fn build_model(route: &ModelRoute) -> Model {
     Model {
         spec: std::sync::Arc::new(ModelSpec {
             id: ModelId(route.api_name.clone()),
