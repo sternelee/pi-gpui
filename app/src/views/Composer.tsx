@@ -433,6 +433,8 @@ export function Composer(props: {
   onStop: () => void;
   onAskAgain: () => void;
   onCompact: () => void;
+  /** The field itself, so an overlay that takes the keys can blur it. */
+  onFieldRef?: (node: any) => void;
 }) {
   const colors = props.colors;
   const hasText = props.text.trim().length > 0;
@@ -476,7 +478,8 @@ export function Composer(props: {
           {/* The field itself: it grows with the text up to ten lines. Enter
               sends it; Shift+Enter adds a line. */}
           <Input
-        testID="composer-input"
+            ref={props.onFieldRef}
+            testID="composer-input"
             value={props.text}
             onChange={(event: { value: string }) => props.onChangeText(event.value)}
             onSubmit={() => props.onSubmit()}

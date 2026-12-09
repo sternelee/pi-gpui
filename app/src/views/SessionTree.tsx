@@ -2,7 +2,7 @@
 // connectors that show where it forks. Matches `render_tree` and
 // `render_tree_line` in `src/chat/overlays.rs`.
 
-import { Scroll, Text, View } from "nsh";
+import { keymap, Scroll, Text, View } from "nsh";
 import { LABEL_SIZE, type ThemeColors } from "../lib/theme";
 
 /** The height of a tree line, as `TREE_LINE_HEIGHT`. */
@@ -216,6 +216,30 @@ function Hint(props: { keys: string; label: string; colors: ThemeColors }) {
   );
 }
 
+/** The line of entries under the header: how many, and how many branches. */
+function subtitleOf(lines: TreeLine[]): string {
+  const branchPoints = lines.filter((line) => line.gutter[line.gutter.length - 1] === "corner")
+    .length;
+  if (branchPoints === 0) return `${lines.length} entries, no branches`;
+  if (branchPoints === 1) return `${lines.length} entries, 1 branch point`;
+  return `${lines.length} entries, ${branchPoints} branch points`;
+}
+
+/** What the selected line is, named as the tree names it. */
+function previewTitleOf(line: TreeLine | undefined): string {
+  if (!line) return "";
+  if (line.kind === "user") return "Your message";
+  if (line.kind === "assistant") return "Answer";
+  if (line.kind === "compaction") return "Compaction summary";
+  return "Branch summary";
+}
+
+/** What the selected line says, cut to what the preview shows. */
+function previewTextOf(line: TreeLine | undefined): string {
+  if (!line) return "";
+  return line.text.length > 3000 ? `${line.text.slice(0, 3000)}…` : line.text;
+}
+
 export function SessionTree(props: {
   colors: ThemeColors;
   lines: TreeLine[];
@@ -224,25 +248,10 @@ export function SessionTree(props: {
   onSelect: (index: number) => void;
   onClose: () => void;
 }) {
+  // A component runs once; only what it writes in its elements follows its
+  // props. So every line below reads `props` itself, and the work behind a
+  // value is a function called from there.
   const colors = props.colors;
-  const lines = props.lines;
-  const branchPoints = lines.filter((line) => line.gutter[line.gutter.length - 1] === "corner").length;
-  const subtitle =
-    branchPoints === 0
-      ? `${lines.length} entries, no branches`
-      : branchPoints === 1
-        ? `${lines.length} entries, 1 branch point`
-        : `${lines.length} entries, ${branchPoints} branch points`;
-  const current = lines[props.selected];
-  const previewTitle = current
-    ? current.kind === "user"
-      ? "Your message"
-      : current.kind === "assistant"
-        ? "Answer"
-        : current.kind === "compaction"
-          ? "Compaction summary"
-          : "Branch summary"
-    : "";
   return (
     <View
       style={{
@@ -279,7 +288,7 @@ export function SessionTree(props: {
           <Text style={{ fontSize: LABEL_SIZE.medium, fontWeight: "500", color: colors.text }}>
             Session tree
           </Text>
-          <Text style={{ fontSize: LABEL_SIZE.small, color: colors.textMuted }}>{subtitle}</Text>
+          <Text style={{ fontSize: LABEL_SIZE.small, color: colors.textMuted }}>{subtitleOf(props.lines)}</Text>
           <View style={{ flex: 1 }} />
           <Hint keys="Esc" label="Close" colors={colors} />
         </View>
@@ -291,7 +300,7 @@ export function SessionTree(props: {
               Loading the session tree…
             </Text>
           </View>
-        ) : lines.length === 0 ? (
+        ) : props.lines.length === 0 ? (
           <View style={{ paddingVertical: 40, alignItems: "center" }}>
             <Text style={{ fontSize: LABEL_SIZE.small, color: colors.textPlaceholder }}>
               Nothing here yet: send a message first.
@@ -299,7 +308,7 @@ export function SessionTree(props: {
           </View>
         ) : (
           <Scroll style={{ maxHeight: 420, padding: 6 }}>
-            {lines.map((line) => (
+            {props.lines.map((line) => (
               <TreeRow
                 line={line}
                 colors={colors}
@@ -311,7 +320,7 @@ export function SessionTree(props: {
         )}
 
         {/* What the selected line says. */}
-        {current ? (
+        {props.lines[props.selected] ? (
           <View
             style={{
               maxHeight: 150,
@@ -322,10 +331,12 @@ export function SessionTree(props: {
               borderTopColor: colors.borderVariant,
             }}
           >
-            <Text style={{ fontSize: 11, color: colors.textPlaceholder }}>{previewTitle}</Text>
+            <Text style={{ fontSize: 11, color: colors.textPlaceholder }}>
+              {previewTitleOf(props.lines[props.selected])}
+            </Text>
             <Scroll style={{ maxHeight: 110 }}>
               <Text style={{ fontSize: 13, lineHeight: 19, color: colors.text }}>
-                {current.text.length > 3000 ? `${current.text.slice(0, 3000)}…` : current.text}
+                {previewTextOf(props.lines[props.selected])}
               </Text>
             </Scroll>
           </View>
@@ -350,4 +361,20 @@ export function SessionTree(props: {
       </View>
     </View>
   );
+}
+
+/** The tree's keys, bound while it is open: `enter` goes to the selected entry,
+ * `alt-enter` goes there with a summary of the branch left behind, and
+ * `cmd-enter` forks it. `src/chat.rs` binds them in the tree's key context;
+ * here they are bound while the tree is drawn, and taken from the message
+ * field that still has the focus (`overFocused`). */
+export function TreeShortcuts(props: {
+  onGo: () => void;
+  onGoSummary: () => void;
+  onFork: () => void;
+}) {
+  keymap.bind("enter", () => props.onGo(), { overFocused: true });
+  keymap.bind("alt+enter", () => props.onGoSummary(), { overFocused: true });
+  keymap.bind("mod+enter", () => props.onFork(), { overFocused: true });
+  return null;
 }

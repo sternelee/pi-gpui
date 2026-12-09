@@ -3,7 +3,18 @@
 // backend is Rust (`ext/pi-gpui-native`, over `crates/pi-core`), the same code
 // the gpui build links.
 
-import { computed, ErrorBoundary, keymap, mount, Picker, signal, Storage, Text, View } from "nsh";
+import {
+  computed,
+  effect,
+  ErrorBoundary,
+  keymap,
+  mount,
+  Picker,
+  signal,
+  Storage,
+  Text,
+  View,
+} from "nsh";
 import { Window } from "nsh/desktop";
 import { Backend, Plugins, Session } from "pi-gpui-native";
 
@@ -19,7 +30,7 @@ import { NoticeBar } from "./src/views/NoticeBar";
 import { Placeholder } from "./src/views/Placeholder";
 import { SettingsPage, type SettingsSection, type SettingsState } from "./src/views/SettingsPage";
 import { SearchPage, type SearchHit } from "./src/views/SearchPage";
-import { SessionTree, type TreeLine } from "./src/views/SessionTree";
+import { SessionTree, TreeShortcuts, type TreeLine } from "./src/views/SessionTree";
 import {
   PluginPromptCard,
   type FormAnswer,
@@ -434,6 +445,8 @@ function App() {
   // The session tree: every branch of the open session, and which line is
   // selected. ⌘⇧T opens it; the arrows move; Enter goes there.
   const treeOpen = signal(false);
+  // The message field itself, so the tree can take the keys from it.
+  const field: { node?: { focus: () => void; blur: () => void } } = {};
   const treeLines = signal<TreeLine[]>([]);
   const treeSelected = signal(0);
 
@@ -624,47 +637,144 @@ function App() {
     }
   };
 
+  // Opens a session file a fork wrote: it is a session like any other, and the
+  // next message starts octet on it.
+  const openFork = (file: string, text: string) => {
+    rows.set(readTranscript(file));
+    page.set("chat");
+    live.current = null;
+    running.set(false);
+    if (text) draft.set(text);
+    activeSession.set(file);
+    const workspace = workspaces()[0]?.path ?? "";
+    tabs.set([...tabs(), { id: file, workspace, title: "Fork", status: "ready" }]);
+  };
+
+  // Drains the live session's events once. One event can move the head in the
+  // tree, write a fork, or compact the history — each rewrites the session
+  // file, so the transcript is read again rather than patched.
+  const drainOnce = () => {
+    const session = live.current;
+    if (!session) return false;
+    let events: any[] = [];
+    try {
+      events = JSON.parse(session.drain());
+    } catch {
+      return false;
+    }
+    if (events.length === 0) return false;
+    let next = rows();
+    let finished = false;
+    let chips = false;
+    let reload = false;
+    let moved: string | undefined;
+    let fork: { file: string; text: string } | undefined;
+    for (const event of events) {
+      if (event.kind === "model" || event.kind === "reasoning") {
+        chips = true;
+        continue;
+      }
+      // A move or a fork is octet's answer to a command, not a row: the file
+      // is the truth, so it is read again.
+      if (event.kind === "tree_moved") {
+        moved = event.text;
+        reload = true;
+        finished = true;
+        continue;
+      }
+      if (event.kind === "compacted") {
+        reload = true;
+        finished = true;
+        continue;
+      }
+      if (event.kind === "forked") {
+        fork = { file: event.file, text: event.text };
+        finished = true;
+        continue;
+      }
+      next = applyEvent(next, event);
+      if (
+        event.kind === "turn_finished" ||
+        event.kind === "failed" ||
+        event.kind === "settled"
+      ) {
+        finished = true;
+      }
+    }
+    if (reload) next = readTranscript(activeSession() ?? "");
+    if (moved) draft.set(moved);
+    rows.set(next);
+    if (chips) readChips(session);
+    refreshUsage();
+    readPrompts();
+    if (fork) openFork(fork.file, fork.text);
+    if (finished) {
+      running.set(false);
+      clearInterval(poll.handle);
+      poll.handle = 0;
+      const failure = events.find((event) => event.kind === "failed");
+      if (failure) notice.set({ tone: "error", text: failure.text });
+    }
+    return finished;
+  };
+
   // Drains the live session's events while a run is going. One timer, cleared
   // when the turn ends.
   const startPolling = () => {
     if (poll.handle) return;
     poll.handle = setInterval(() => {
-      const session = live.current;
-      if (!session) {
+      if (!live.current) {
         clearInterval(poll.handle);
         poll.handle = 0;
         return;
       }
-      let events: any[] = [];
-      try {
-        events = JSON.parse(session.drain());
-      } catch {
-        return;
-      }
-      if (events.length === 0) return;
-      let next = rows();
-      let finished = false;
-      let chips = false;
-      for (const event of events) {
-        if (event.kind === "model" || event.kind === "reasoning") {
-          chips = true;
-          continue;
-        }
-        next = applyEvent(next, event);
-        if (event.kind === "turn_finished" || event.kind === "failed") finished = true;
-      }
-      rows.set(next);
-      if (chips) readChips(session);
-      refreshUsage();
-      readPrompts();
-      if (finished) {
-        running.set(false);
-        clearInterval(poll.handle);
-        poll.handle = 0;
-        const failure = events.find((event) => event.kind === "failed");
-        if (failure) notice.set({ tone: "error", text: failure.text });
-      }
+      drainOnce();
     }, 120) as unknown as number;
+  };
+
+  // The tree's Enter, alt-Enter and cmd-Enter, as `src/chat.rs` binds them: the
+  // head moves to the selected entry, with a summary of the branch it leaves
+  // behind when asked, or a fork of it is written.
+  const moveInTree = (summarize: boolean) => {
+    if (!treeOpen()) return;
+    const line = treeLines()[treeSelected()];
+    treeOpen.set(false);
+    if (!line) return;
+    if (line.current && line.kind !== "user") return;
+    const session = live.current;
+    if (!session) {
+      notice.set({ tone: "info", text: "Start a session before moving in its tree." });
+      return;
+    }
+    if (running()) {
+      notice.set({ tone: "info", text: "Wait until the run finishes, then move in the tree." });
+      return;
+    }
+    const error = session.navigate(line.id, summarize);
+    if (error) {
+      notice.set({ tone: "error", text: error });
+      return;
+    }
+    startPolling();
+  };
+
+  const forkInTree = () => {
+    if (!treeOpen()) return;
+    const line = treeLines()[treeSelected()];
+    treeOpen.set(false);
+    if (!line || line.kind !== "user") return;
+    const session = live.current;
+    if (!session) return;
+    if (running()) {
+      notice.set({ tone: "info", text: "Wait until the run finishes, then fork." });
+      return;
+    }
+    const error = session.fork(line.parent ?? "", line.text);
+    if (error) {
+      notice.set({ tone: "error", text: error });
+      return;
+    }
+    startPolling();
   };
 
   // Switching to the n-th open tab, and starting a session on a project: the
@@ -713,15 +823,6 @@ function App() {
     "mod+shift+f": () => page.set("search"),
     "mod+shift+m": () => pickerOpen.set(!pickerOpen()),
     "mod+shift+t": () => (treeOpen() ? treeOpen.set(false) : openTree()),
-    "enter": () => {
-      if (!treeOpen()) return;
-      const line = treeLines()[treeSelected()];
-      if (line) {
-        // Going to a line reads the transcript up to it.
-        rows.set(readTranscript(activeSession() ?? ""));
-      }
-      treeOpen.set(false);
-    },
     "mod+1": () => openTab(0),
     "mod+2": () => openTab(1),
     "mod+3": () => openTab(2),
@@ -896,9 +997,22 @@ function App() {
       ]);
             },
             onCompact: () => {
-      live.current?.compact();
+              live.current?.compact();
+              // The summary rewrites the transcript, so it is read again.
+              startPolling();
+            },
+            onFieldRef: (node: unknown) => {
+              field.node = node as { focus: () => void; blur: () => void } | undefined;
             },
   }));
+
+  // While the tree is open it takes the keys, so the message field gives them
+  // up; closing it puts the field back where the user was typing. A focused
+  // field keeps the arrows and Return for itself, as an editor does.
+  effect(() => {
+    if (treeOpen()) field.node?.blur();
+    else field.node?.focus();
+  });
 
   return (
     <View
@@ -1036,6 +1150,9 @@ function App() {
             minWidth: 0,
             minHeight: 0,
             flexDirection: "column",
+            // The session tree is drawn over it, as `src/chat.rs` draws it over
+            // the transcript.
+            position: "relative",
           }}
         >
           <TabBar
@@ -1151,6 +1268,25 @@ function App() {
               composer={composerProps()}
             />
           )}
+          {treeOpen() ? (
+            <View
+              style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0 }}
+            >
+              <TreeShortcuts
+                onGo={() => moveInTree(false)}
+                onGoSummary={() => moveInTree(true)}
+                onFork={forkInTree}
+              />
+              <SessionTree
+                colors={colors}
+                lines={treeLines()}
+                selected={treeSelected()}
+                loading={false}
+                onSelect={(index) => treeSelected.set(index)}
+                onClose={() => treeOpen.set(false)}
+              />
+            </View>
+          ) : null}
         </View>
 
         {rightDock() ? (

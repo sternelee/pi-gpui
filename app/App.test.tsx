@@ -14,6 +14,13 @@ const settings = (app: { keyboard: { press: (keys: string) => Promise<void> } })
  * dock and the page to sit beside each other. */
 const openApp = () => open("./App.tsx", { width: 1280, height: 860 });
 
+/** Opens the first session the sidebar lists. It reads octet's sessions when
+ * the app starts, so the row is pressable only once that read has landed. */
+const openSession = async (app: Awaited<ReturnType<typeof openApp>>) => {
+  await app.press("hi");
+  await app.waitFor(FIELD);
+};
+
 test("opens on the chat page", async () => {
   const app = await openApp();
   // No session is open, so the placeholder says how to start one.
@@ -228,7 +235,7 @@ test("a message that is not a command is sent as one", async () => {
 test("a session opens with the message field, and `/` offers commands", async () => {
   const app = await openApp();
   // The sidebar lists the project's sessions; the first one opens its chat.
-  await app.press("hi");
+  await openSession(app);
   await app.type(FIELD, "/");
   expect(app.texts()).toContain("/compact");
   expect(app.texts()).toContain("/tree");
@@ -238,7 +245,7 @@ test("a session opens with the message field, and `/` offers commands", async ()
 
 test("a command picked with Enter runs in the app", async () => {
   const app = await openApp();
-  await app.press("hi");
+  await openSession(app);
   await app.type(FIELD, "/comp");
   await app.keyboard.press("enter");
   // No run has started yet, so compacting says what it needs first.
@@ -256,4 +263,16 @@ test("a tool call's session link is checked", async () => {
   expect(texts).toContain("the subagent|session|hi");
   // A file that is not there says so.
   expect(texts).toContain("missing:unavailable|file not found");
+});
+
+test("moving in the tree asks for a session first", async () => {
+  const app = await openApp();
+  await openSession(app);
+  await app.keyboard.press("mod+shift+t");
+  expect(app.texts()).toContain("Session tree");
+  // The tree opens on the current entry, and Enter there does nothing.
+  await app.keyboard.press("up");
+  await app.keyboard.press("enter");
+  // Reading a session's tree does not start octet; a move needs one.
+  expect(app.texts()).toContain("Start a session before moving in its tree.");
 });

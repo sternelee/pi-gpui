@@ -825,6 +825,8 @@ struct Live {
     handle: pi_core::octet::session::SessionHandle,
     events: futures::channel::mpsc::UnboundedReceiver<pi_core::octet::OctetEvent>,
     file: PathBuf,
+    /// Where a fork's session file goes.
+    workspace: PathBuf,
     model: pi_core::octet_ai::Model,
     /// The selector the agent is thinking at, as the picker names it.
     reasoning: String,
@@ -871,7 +873,7 @@ impl Session {
             }
         };
         let config = pi_core::octet::session::SessionConfig {
-            workspace,
+            workspace: workspace.clone(),
             session_file: file.clone(),
             system: String::new(),
             model: model.clone(),
@@ -885,6 +887,7 @@ impl Session {
             handle,
             events,
             file: file.clone(),
+            workspace,
             model,
             reasoning,
             approvals: std::collections::BTreeMap::new(),
@@ -912,6 +915,43 @@ impl Session {
         guard
             .as_ref()
             .is_some_and(|live| live.handle.cancel().is_ok())
+    }
+
+    /// Moves the session's head to `id`, as the tree's Enter does: on a user
+    /// message the session continues from before it. Empty on success,
+    /// otherwise what octet said.
+    pub fn navigate(&self, id: String, summarize: bool) -> String {
+        let guard = self.inner.lock().unwrap();
+        let Some(live) = guard.as_ref() else {
+            return "Start a session before moving in its tree.".to_owned();
+        };
+        live.handle.navigate(id, summarize).err().unwrap_or_default()
+    }
+
+    /// Copies the branch ending at `checkpoint` (empty: the whole session)
+    /// into a fresh session file. `edit` is the user message the fork cuts
+    /// before, which goes back into the composer. Empty on success: the new
+    /// file arrives as the `forked` event.
+    pub fn fork(&self, checkpoint: String, edit: String) -> String {
+        let guard = self.inner.lock().unwrap();
+        let Some(live) = guard.as_ref() else {
+            return "Start a session before forking it.".to_owned();
+        };
+        let directory = pi_core::octet::sessions::workspace_dir(&live.workspace);
+        if let Err(error) = std::fs::create_dir_all(&directory) {
+            return format!("could not create {0}: {1}", directory.display(), error);
+        }
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_millis())
+            .unwrap_or(0);
+        let to = directory.join(format!("{stamp}.jsonl"));
+        let checkpoint = (!checkpoint.is_empty()).then_some(checkpoint);
+        let edit = (!edit.is_empty()).then_some(edit);
+        match live.handle.fork_to(checkpoint, edit, to) {
+            Ok(()) => String::new(),
+            Err(error) => error,
+        }
     }
 
     /// Replaces older history with a summary.
@@ -1140,6 +1180,15 @@ fn event_json(event: pi_core::octet::OctetEvent) -> serde_json::Value {
             "kind": "tree_moved",
             "text": editor_text.unwrap_or_default(),
         }),
+        OctetEvent::Forked { file, editor_text } => serde_json::json!({
+            "kind": "forked",
+            "file": file.display().to_string(),
+            "text": editor_text.unwrap_or_default(),
+        }),
+        OctetEvent::Compacted => serde_json::json!({ "kind": "compacted" }),
+        OctetEvent::Settled { aborted } => {
+            serde_json::json!({ "kind": "settled", "aborted": aborted })
+        }
         _ => serde_json::json!({ "kind": "other" }),
     }
 }

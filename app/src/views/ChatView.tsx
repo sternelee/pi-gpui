@@ -81,6 +81,8 @@ export function ChatView(props: {
     onStop: () => void;
     onAskAgain: () => void;
     onCompact: () => void;
+    /** The field itself, so the tree can take the keys from it. */
+    onFieldRef?: (node: any) => void;
   };
 }) {
   const colors = props.colors;
@@ -154,6 +156,7 @@ export function ChatView(props: {
         onStop={props.composer.onStop}
         onAskAgain={props.composer.onAskAgain}
         onCompact={props.composer.onCompact}
+        onFieldRef={props.composer.onFieldRef}
       />
     </View>
   );
