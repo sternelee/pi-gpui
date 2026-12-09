@@ -17,12 +17,13 @@ import {
 } from "nsh";
 import { Window } from "nsh/desktop";
 import type { PasteEvent } from "nsh";
-import { Backend, Plugins, Session } from "pi-gpui-native";
+import { Backend, Plugins, Session, Updater } from "pi-gpui-native";
 
 import { base64Of, isImagePath, nameOf, pathOfFileUrl, withAttachment, type Attachment } from "./src/lib/attachments";
 
 import { AYU_DARK, AYU_LIGHT, type ThemeColors } from "./src/lib/theme";
-import { TitleBar, type ChatStatus } from "./src/views/TitleBar";
+import { APP_VERSION } from "./src/lib/version";
+import { TitleBar, type ChatStatus, type UpdateChip } from "./src/views/TitleBar";
 import { TabBar, type Tab } from "./src/views/TabBar";
 import { Dock, type PanelKind } from "./src/views/Dock";
 import { SessionsPanel, type WorkspaceEntry } from "./src/views/SessionsPanel";
@@ -31,7 +32,7 @@ import { DiffPanel, type FileDiff } from "./src/views/DiffPanel";
 import { ChatView } from "./src/views/ChatView";
 import { NoticeBar } from "./src/views/NoticeBar";
 import { Placeholder } from "./src/views/Placeholder";
-import { SettingsPage, type SettingsSection, type SettingsState } from "./src/views/SettingsPage";
+import { SettingsPage, type SettingsSection, type SettingsState, type UpdateState } from "./src/views/SettingsPage";
 import { SearchPage, type SearchHit } from "./src/views/SearchPage";
 import { SessionTree, TreeShortcuts, type TreeLine } from "./src/views/SessionTree";
 import {
@@ -219,6 +220,38 @@ function readTranscript(path: string): ChatRow[] {
 const LEFT_DOCK_WIDTH = 272;
 const RIGHT_DOCK_WIDTH = 360;
 
+/** The updater's status as JSON, read as the interface names it. */
+function unwrapUpdate(json: string): UpdateState {
+  try {
+    const parsed = JSON.parse(json) as {
+      state?: string;
+      version?: string;
+      message?: string;
+      installed?: boolean;
+    };
+    return {
+      state: (parsed.state as UpdateState["state"]) ?? "idle",
+      version: parsed.version,
+      message: parsed.message,
+      installed: parsed.installed,
+    };
+  } catch {
+    return { state: "idle" };
+  }
+}
+
+/** What the strip says about a check the user asked for. */
+function updateMessage(update: UpdateState): string {
+  switch (update.state) {
+    case "ready":
+      return `Pi GPUI ${update.version ?? ""} is downloaded. Restart to use it.`;
+    case "failed":
+      return update.message ?? "Could not check for updates.";
+    default:
+      return `Pi GPUI ${APP_VERSION} is up to date.`;
+  }
+}
+
 function App() {
   // The theme follows the system unless the settings say otherwise.
   const dark = signal(true);
@@ -333,7 +366,7 @@ function App() {
     codeSize: stored.codeSize,
     settingsPath: Backend.settingsPath(),
     dataDirectory: Backend.dataDirectory(),
-    appVersion: "0.2.17",
+    appVersion: APP_VERSION,
     octetVersion: Backend.octetVersion(),
     pluginCount: 0,
     installedExtensions: extensions().installed,
@@ -539,6 +572,86 @@ function App() {
   const notice = signal<{ tone: "info" | "warning" | "error"; text: string } | undefined>(
     undefined,
   );
+
+  // The updater: this repository's releases, checked in the background and
+  // staged beside the app, and what this launch replaced. Its status is read
+  // on a timer, so a download that starts in the background shows up.
+  const updater = new Updater(APP_VERSION);
+  const update = signal<UpdateState>(unwrapUpdate(updater.status()));
+  const updatePoll = { started: false };
+
+  // Reads where the update stands, and the result of a check the user asked
+  // for once, which is the only thing a check says out loud. The signal is
+  // set only when it changed: a read that sets it every second would redraw
+  // the app every second.
+  const readUpdate = () => {
+    const status = updater.status();
+    if (status) {
+      const next = unwrapUpdate(status);
+      const current = update();
+      if (
+        next.state !== current.state ||
+        next.version !== current.version ||
+        next.message !== current.message
+      ) {
+        update.set(next);
+      }
+    }
+    const manual = updater.takeManualResult();
+    if (!manual) return;
+    const result = unwrapUpdate(manual);
+    notice.set({
+      tone: result.state === "failed" ? "error" : "info",
+      text: updateMessage(result),
+    });
+  };
+
+  // The two ways to act on an update: ask again, or start what was staged.
+  const checkForUpdates = () => {
+    updater.check(true);
+    readUpdate();
+  };
+
+  // Starting a staged update stops whatever is running, so while pi is working
+  // the press is asked for twice, as the desktop app asks it once more.
+  const restartArmed = { until: 0 };
+  const restartToUpdate = () => {
+    if (running() && Date.now() > restartArmed.until) {
+      restartArmed.until = Date.now() + 5000;
+      notice.set({
+        tone: "warning",
+        text: "pi is still working. Press again to restart anyway.",
+      });
+      return;
+    }
+    restartArmed.until = 0;
+    const error = updater.restart(true);
+    if (error) notice.set({ tone: "error", text: error });
+  };
+
+  // The title bar's chip, while there is something it can say: the download as
+  // it happens, and the restart once the app is staged.
+  const titleUpdate = (): UpdateChip | undefined => {
+    const current = update();
+    if (current.state !== "downloading" && current.state !== "ready") return undefined;
+    return { state: current.state, version: current.version ?? "" };
+  };
+
+  // Checks once the window has settled and then every six hours, as the
+  // desktop app does, and says what this launch replaced.
+  if (!updatePoll.started) {
+    updatePoll.started = true;
+    const previous = updater.takeUpdatedFrom();
+    if (previous) {
+      notice.set({
+        tone: "info",
+        text: `Updated to Pi GPUI ${APP_VERSION} (from ${previous}).`,
+      });
+    }
+    setTimeout(() => updater.check(false), 15_000);
+    setInterval(() => updater.check(false), 6 * 60 * 60 * 1000);
+    setInterval(readUpdate, 1000);
+  }
 
   // The slash menu's rows for the text being typed: a `/name` with no
   // whitespace, minus the text Escape dismissed it for.
@@ -1113,6 +1226,8 @@ function App() {
         rightDockShown={rightDock()}
         detailsExpanded={detailsExpanded()}
         hasSessions={tabs().length > 0}
+        update={titleUpdate()}
+        onRestartToUpdate={restartToUpdate}
         onToggleLeftDock={() => leftDock.set(!leftDock())}
         onToggleRightDock={() => rightDock.set(!rightDock())}
         onToggleDetails={() => detailsExpanded.set(!detailsExpanded())}
@@ -1262,6 +1377,10 @@ function App() {
               colors={colors}
               section={section()}
               state={settings()}
+              update={update()}
+              updatable={update().installed ?? false}
+              onCheckForUpdates={checkForUpdates}
+              onRestartToUpdate={restartToUpdate}
               onSelectSection={(next) => section.set(next)}
               onSetTheme={(theme) => {
                 settings.set({ ...settings(), theme });

@@ -55,6 +55,21 @@ test("the about section names the build", async () => {
   expect(app.texts()).toContain("0.2.17");
   expect(app.texts()).toContain("0.10.7");
   expect(app.texts()).toContain("Open settings.json");
+  expect(app.texts()).toContain("Check for updates");
+  expect(app.texts()).toContain("No update is waiting.");
+});
+
+// The test runs as a development build, which has no installed app to replace,
+// so a check answers at once instead of asking the repository: the same answer
+// a person running the app from the source tree sees.
+test("a check says a development build cannot update itself", async () => {
+  const app = await openApp();
+  await settings(app);
+  await app.press("About");
+  await app.press("Check");
+  expect(app.texts()).toContain(
+    "updates work in the installed app, not in a development build",
+  );
 });
 
 test("the sidebar lists octet's projects", async () => {

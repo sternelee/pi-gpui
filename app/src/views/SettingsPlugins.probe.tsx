@@ -80,6 +80,10 @@ function Probe() {
         onStepAgentSize={() => {}}
         onStepCodeSize={() => {}}
         onOpenSettingsFile={() => {}}
+        update={{ state: "idle" }}
+        updatable
+        onCheckForUpdates={() => {}}
+        onRestartToUpdate={() => {}}
         onExtensionAction={() => {}}
         onPluginValue={(key, value) => written.update((list) => [...list, `${key}=${JSON.stringify(value)}`])}
         onRunPluginCommand={(id) => ran.update((list) => [...list, id])}

@@ -8,13 +8,16 @@ use std::sync::Mutex;
 
 use pi_core::octet::history::{Part, Role, Value_};
 
+mod updater;
+
 /// What the nshm exports to TSX.
 #[native_module("pi-gpui-native")]
 fn native(registry: &mut Registry) {
     registry
         .module::<Backend>()
         .class::<Session>()
-        .class::<Plugins>();
+        .class::<Plugins>()
+        .class::<updater::Updater>();
 }
 
 /// The backend, as TSX sees it.

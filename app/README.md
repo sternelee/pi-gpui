@@ -73,3 +73,18 @@ binaries in `target/`; it replaces `~/.cargo/bin/cargo`, and its README says how
 ```sh
 curl -fsSL https://huacnlee.github.io/cargo/install.sh | sh     # Windows: irm https://huacnlee.github.io/cargo/install.ps1 | iex
 ```
+
+## Updates
+
+The app updates itself from this repository's releases, as the gpui build does: a check
+runs fifteen seconds after it starts and then every six hours,
+`https://api.github.com/repos/sternelee/pi-gpui/releases` (over `curl`, so there is no HTTP
+stack to carry) names any newer tag whose archive matches the machine, the archive is
+unpacked beside the app and validated, and the title bar offers the restart. About has the
+same check as a button, and says how the last one went.
+
+The version it compares against lives in `src/lib/version.ts` and `nsh.json`, and should be
+the one the release tag carries. A build that runs from the source tree cannot replace
+itself, and says so; `PI_GPUI_PRETEND_VERSION` gives a development build another version to
+compare from, which is how the flow is tried before a release. `PI_GPUI_REPOSITORY` and
+`PI_GPUI_ASSET_SUFFIX` point it at another repository or archive name.

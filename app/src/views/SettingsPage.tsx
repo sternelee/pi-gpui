@@ -19,8 +19,7 @@ const SECTION_ICON: Record<SettingsSection, "Eye" | "TextSize" | "Tool" | "Spark
   About: "InfoCircle",
 };
 
-/** One line under the section's heading, as `SettingsSection::description`. */
-const DESCRIPTIONS: Record<SettingsSection, string> = {
+/** One line under the section's heading, as `SettingsSection::description`. */const DESCRIPTIONS: Record<SettingsSection, string> = {
   Appearance: "The theme, and the themes of your own that sit beside it.",
   Fonts: "The interface font, and the size and font of code.",
   Plugins: "The installed plugins: their commands, and the settings they declare.",
@@ -290,6 +289,29 @@ export interface PluginCommand {
   keybinding?: string;
 }
 
+/** Where an update stands, as the updater's status names it. */
+export interface UpdateState {
+  state: "idle" | "checking" | "downloading" | "ready" | "failed";
+  version?: string;
+  message?: string;
+  /** Whether this build is an installed app, the only thing that can take an update. */
+  installed?: boolean;
+}
+
+/** The update row's line, by state: what the user should know it is doing. */
+function updateDescription(update: UpdateState): string {
+  switch (update.state) {
+    case "checking":
+      return "Asking this repository's releases for something newer.";
+    case "downloading":
+      return `Downloading ${update.version ?? ""}…`;
+    case "ready":
+      return `Pi GPUI ${update.version ?? ""} is downloaded; restart to use it.`;
+    default:
+      return "No update is waiting.";
+  }
+}
+
 export interface SettingsState {
   theme: string;
   uiFont: string;
@@ -324,6 +346,13 @@ export function SettingsPage(props: {
   onStepAgentSize: (delta: number) => void;
   onStepCodeSize: (delta: number) => void;
   onOpenSettingsFile: () => void;
+  /** Where an update stands, and whether this build can take one. */
+  update: UpdateState;
+  updatable: boolean;
+  /** Asks the repository's releases for a newer app. */
+  onCheckForUpdates: () => void;
+  /** Starts the staged update in place of this build. */
+  onRestartToUpdate: () => void;
   onExtensionAction: (action: string, id: string) => void;
   /** Writes one of a plugin's settings, by `<plugin>.<key>`. */
   onPluginValue: (key: string, value: unknown) => void;
@@ -566,6 +595,37 @@ export function SettingsPage(props: {
             </Row>
             <Row title="octet" description="The agent this app runs." colors={colors}>
               <Value text={state.octetVersion} colors={colors} />
+            </Row>
+            <Group title="UPDATES" colors={colors} />
+            <Row
+              title="Check for updates"
+              description={
+                props.updatable
+                  ? "Looks at this repository's releases, and downloads a newer app beside this one.\n\nA check runs by itself every six hours; this one reports what it finds."
+                  : "Updates work in the installed app. This build runs from the source tree."
+              }
+              colors={colors}
+            >
+              {props.update.state === "ready" ? (
+                <ActionButton
+                  label="Restart"
+                  colors={colors}
+                  onPress={props.onRestartToUpdate}
+                />
+              ) : (
+                <ActionButton
+                  label={
+                    props.update.state === "checking" || props.update.state === "downloading"
+                      ? "Checking…"
+                      : "Check"
+                  }
+                  colors={colors}
+                  onPress={props.onCheckForUpdates}
+                />
+              )}
+            </Row>
+            <Row title="Update" description={updateDescription(props.update)} colors={colors}>
+              <Value text={props.update.version ?? ""} colors={colors} />
             </Row>
             <Group title="FILES" colors={colors} />
             <Row title="Settings file" description={state.settingsPath} colors={colors}>

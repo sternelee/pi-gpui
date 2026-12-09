@@ -12,6 +12,12 @@ const TRAFFIC_LIGHT_PADDING = 84;
 
 export type ChatStatus = "busy" | "ready" | "stopped";
 
+/** The update the title bar speaks of, as the updater's status names it. */
+export interface UpdateChip {
+  state: "downloading" | "ready";
+  version: string;
+}
+
 export interface Crumb {
   workspace: string;
   title: string;
@@ -43,6 +49,50 @@ function Breadcrumb(props: { crumb: Crumb; colors: ThemeColors }) {
         }}
       >
         {props.crumb.title}
+      </Text>
+    </View>
+  );
+}
+
+/** The update, once there is one to speak of: quiet while it downloads, a
+ * button once it is staged, as the desktop app does it. */
+function UpdateChipView(props: {
+  update: UpdateChip;
+  colors: ThemeColors;
+  onRestart: () => void;
+}) {
+  const colors = props.colors;
+  if (props.update.state === "downloading") {
+    return (
+      <View
+        testID="downloading-update"
+        style={{ flexDirection: "row", alignItems: "center", gap: 6 }}
+      >
+        <Spinner colors={colors} size="xsmall" color="muted" />
+        <Text style={{ fontSize: LABEL_SIZE.small, color: colors.textMuted }}>
+          {`Downloading ${props.update.version}`}
+        </Text>
+      </View>
+    );
+  }
+  return (
+    <View
+      testID="restart-to-update"
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 5,
+        height: 22,
+        paddingHorizontal: 8,
+        borderRadius: 5,
+        backgroundColor: colors.elementSelected,
+        cursor: "pointer",
+      }}
+      onPress={() => props.onRestart()}
+    >
+      <Icon name="Refresh" colors={colors} size="xsmall" color="accent" />
+      <Text style={{ fontSize: LABEL_SIZE.small, color: colors.textAccent }}>
+        Restart to update
       </Text>
     </View>
   );
@@ -103,6 +153,8 @@ export function TitleBar(props: {
   rightDockShown: boolean;
   detailsExpanded: boolean;
   hasSessions: boolean;
+  update?: UpdateChip;
+  onRestartToUpdate: () => void;
   onToggleLeftDock: () => void;
   onToggleRightDock: () => void;
   onToggleDetails: () => void;
@@ -147,6 +199,14 @@ export function TitleBar(props: {
       </View>
 
       {props.status ? <Status status={props.status} colors={colors} /> : null}
+
+      {props.update ? (
+        <UpdateChipView
+          update={props.update}
+          colors={colors}
+          onRestart={props.onRestartToUpdate}
+        />
+      ) : null}
 
       {props.hasSessions ? (
         <IconButton
