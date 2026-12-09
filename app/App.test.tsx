@@ -276,3 +276,28 @@ test("moving in the tree asks for a session first", async () => {
   // Reading a session's tree does not start octet; a move needs one.
   expect(app.texts()).toContain("Start a session before moving in its tree.");
 });
+
+test("a pasted image rides with the message, not in its words", async () => {
+  const app = await openApp();
+  await openSession(app);
+  // The bytes of a picture on the clipboard, as a screenshot puts them there.
+  await app.paste(FIELD, { files: ["assets/icons/close.svg"] });
+  // The field shows the attachment by name, and its words stay its own.
+  await app.waitFor("id:drop-attachment-Image");
+  expect(app.texts()).toContain("Image");
+  expect(app.value(FIELD) ?? "").toBe("");
+  // Dropping it takes it back out of the message.
+  await app.press("drop-attachment-Image");
+  expect(app.texts()).not.toContain("Image");
+});
+
+// A paste's files carry their own bytes, and its words are its own: the
+// composer puts the first in the message and leaves the second to the field.
+test("a paste carries its files to the field", async () => {
+  const app = await open("./src/views/Paste.probe.tsx", { width: 900, height: 700 });
+  await app.paste("id:paste-field", { files: ["assets/icons/close.svg"], text: "words" });
+  await app.waitFor("id:heard");
+  const heard = app.texts().join(" ");
+  expect(heard).toContain('files:1 uris:0 text:"words"');
+  expect(heard).toContain("bytes:close.svg:");
+});

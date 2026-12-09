@@ -16,7 +16,10 @@ import {
   View,
 } from "nsh";
 import { Window } from "nsh/desktop";
+import type { PasteEvent } from "nsh";
 import { Backend, Plugins, Session } from "pi-gpui-native";
+
+import { base64Of, isImagePath, nameOf, pathOfFileUrl, withAttachment, type Attachment } from "./src/lib/attachments";
 
 import { AYU_DARK, AYU_LIGHT, type ThemeColors } from "./src/lib/theme";
 import { TitleBar, type ChatStatus } from "./src/views/TitleBar";
@@ -49,6 +52,38 @@ import {
 
 /** What the main column shows. */
 type Page = "chat" | "settings" | "search";
+
+/** Puts what a paste carried into the message: an image, or any other file,
+ * becomes a path in the text, which is what the model reads with its own
+ * tools. The words the paste carried are the field's own business; these land
+ * after them, which is why the first thing here waits a tick. */
+async function attachPasted(
+  event: PasteEvent,
+  out: { add: (attachment: Attachment) => void; tell: (text: string) => void },
+) {
+  for (const file of event.files) {
+    try {
+      const bytes = base64Of(new Uint8Array(await file.arrayBuffer()));
+      const image = file.type.startsWith("image/");
+      const path = image
+        ? Backend.attachImage(bytes, file.type)
+        : Backend.attachBytes(bytes, file.name);
+      if (path) out.add({ label: image ? "Image" : file.name, path, image });
+      else out.tell(`Could not keep ${file.name} where the model can read it.`);
+    } catch {
+      out.tell(`Could not read ${file.name}.`);
+    }
+  }
+  for (const uri of event.uris) {
+    const original = pathOfFileUrl(uri);
+    const path = Backend.attachFile(original);
+    if (path) out.add({ label: nameOf(original), path, image: isImagePath(original) });
+    else out.tell("Could not link that file.");
+  }
+  for (const file of event.tooLarge) {
+    out.tell(`${file.name} is too large to paste; its path is enough for the model.`);
+  }
+}
 
 /** The sessions a tool call points at, as the backend checked them. */
 function linksOf(name: string, args: unknown, details: unknown): SessionLink[] {
@@ -291,6 +326,10 @@ function App() {
   const live = { current: null as Session | null };
   const poll = { handle: 0 as number };
   const draft = signal("");
+  // What the message carries besides its words. They are kept apart from the
+  // field, which owns the typing: a paste puts them here, and sending joins
+  // them onto the text as paths the model reads.
+  const attached = signal<Attachment[]>([]);
   const running = signal(false);
   const detailsExpanded = signal(true);
 
@@ -549,7 +588,8 @@ function App() {
         return;
       }
     }
-    const text = draft().trim();
+    const text = attached()
+      .reduce((message, attachment) => withAttachment(message, attachment.path), draft().trim());
     if (text.length === 0) return;
     const command = parse(text);
     if (command && COMMAND_NAMES.has(command.name)) {
@@ -569,6 +609,7 @@ function App() {
     if (!live.current.prompt(text, steering)) return;
     rows.set([...rows(), { kind: "user", text, steering } as ChatRow]);
     draft.set("");
+    attached.set([]);
     running.set(true);
     startPolling();
   };
@@ -1004,6 +1045,16 @@ function App() {
             onFieldRef: (node: unknown) => {
               field.node = node as { focus: () => void; blur: () => void } | undefined;
             },
+            onPaste: (event: PasteEvent) => {
+              void attachPasted(event, {
+                add: (attachment: Attachment) =>
+                  attached.update((list) => [...list, attachment]),
+                tell: (text: string) => notice.set({ tone: "info", text }),
+              });
+            },
+            attachments: attached(),
+            onRemoveAttachment: (path: string) =>
+              attached.update((list) => list.filter((attachment) => attachment.path !== path)),
   }));
 
   // While the tree is open it takes the keys, so the message field gives them

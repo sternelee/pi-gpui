@@ -134,6 +134,8 @@ function Probe() {
         onStop={() => {}}
         onAskAgain={() => {}}
         onCompact={() => {}}
+        attachments={[]}
+        onRemoveAttachment={() => {}}
       />
     </View>
   );

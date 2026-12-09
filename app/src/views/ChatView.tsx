@@ -83,6 +83,11 @@ export function ChatView(props: {
     onCompact: () => void;
     /** The field itself, so the tree can take the keys from it. */
     onFieldRef?: (node: any) => void;
+    /** A paste with files on it. */
+    onPaste?: (event: import("nsh").PasteEvent) => void;
+    /** What the message carries besides its words. */
+    attachments: import("../lib/attachments").Attachment[];
+    onRemoveAttachment: (path: string) => void;
   };
 }) {
   const colors = props.colors;
@@ -157,6 +162,9 @@ export function ChatView(props: {
         onAskAgain={props.composer.onAskAgain}
         onCompact={props.composer.onCompact}
         onFieldRef={props.composer.onFieldRef}
+        onPaste={props.composer.onPaste}
+        attachments={props.composer.attachments}
+        onRemoveAttachment={props.composer.onRemoveAttachment}
       />
     </View>
   );

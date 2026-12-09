@@ -5,6 +5,7 @@
 import { Text, View } from "nsh";
 import { Icon, Spinner } from "../ui/icons";
 import { LABEL_SIZE, type ThemeColors } from "../lib/theme";
+import { displayText } from "../lib/attachments";
 import { Markdown, type Block } from "./Markdown";
 import { Backend } from "pi-gpui-native";
 
@@ -127,7 +128,9 @@ function UserRowView(props: { row: UserRow; colors: ThemeColors }) {
           backgroundColor: colors.panelBackground,
         }}
       >
-        <Text style={{ fontSize: 14, lineHeight: 21, color: colors.text }}>{props.row.text}</Text>
+        <Text style={{ fontSize: 14, lineHeight: 21, color: colors.text }}>
+          {displayText(props.row.text)}
+        </Text>
       </View>
     </View>
   );

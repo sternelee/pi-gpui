@@ -52,24 +52,23 @@ impl Backend {
     /// octet names a workspace's folder by a hash of its path, so the projects
     /// come from the app's own state file: each is hashed and its folder read.
     pub fn workspaces() -> String {
-        let mut rows: Vec<serde_json::Value> = pi_core::octet::sessions::workspaces_among(
-            &known_projects(),
-        )
-        .into_iter()
-        .filter_map(|(workspace, directory)| {
-            let sessions = pi_core::octet::sessions::list_in(&directory);
-            let first = sessions.first()?;
-            Some(serde_json::json!({
-                "path": workspace.display().to_string(),
-                "name": workspace
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| workspace.display().to_string()),
-                "sessions": sessions.len(),
-                "updated": first.updated_unix_ms.unwrap_or(0),
-            }))
-        })
-        .collect();
+        let mut rows: Vec<serde_json::Value> =
+            pi_core::octet::sessions::workspaces_among(&known_projects())
+                .into_iter()
+                .filter_map(|(workspace, directory)| {
+                    let sessions = pi_core::octet::sessions::list_in(&directory);
+                    let first = sessions.first()?;
+                    Some(serde_json::json!({
+                        "path": workspace.display().to_string(),
+                        "name": workspace
+                            .file_name()
+                            .map(|name| name.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| workspace.display().to_string()),
+                        "sessions": sessions.len(),
+                        "updated": first.updated_unix_ms.unwrap_or(0),
+                    }))
+                })
+                .collect();
         rows.sort_by_key(|row| std::cmp::Reverse(row["updated"].as_u64().unwrap_or(0)));
         serde_json::Value::Array(rows).to_string()
     }
@@ -97,8 +96,7 @@ impl Backend {
 
     /// The sessions of a workspace, newest first.
     pub fn sessions(workspace: String, limit: u32) -> String {
-        let sessions =
-            pi_core::sessions::list_for_sidebar(Path::new(&workspace), limit as usize);
+        let sessions = pi_core::sessions::list_for_sidebar(Path::new(&workspace), limit as usize);
         let rows: Vec<serde_json::Value> = sessions
             .into_iter()
             .map(|session| {
@@ -126,9 +124,8 @@ impl Backend {
         let text = path
             .and_then(|path| std::fs::read_to_string(path).ok())
             .unwrap_or_default();
-        let value: serde_json::Value =
-            serde_json::from_str(&pi_core::settings::strip_jsonc(&text))
-                .unwrap_or(serde_json::Value::Null);
+        let value: serde_json::Value = serde_json::from_str(&pi_core::settings::strip_jsonc(&text))
+            .unwrap_or(serde_json::Value::Null);
         serde_json::json!({
             "theme": value["theme"].as_str().unwrap_or("system"),
             "uiFont": value["ui_font_family"].as_str().unwrap_or(".SystemUIFont"),
@@ -252,6 +249,92 @@ impl Backend {
     /// Reveals a folder in the system's file manager.
     pub fn open_folder(path: String) -> bool {
         Self::open_file(path)
+    }
+
+    /// Where a pasted image goes: `$TMPDIR/pi-clipboard-<id>.<extension>`,
+    /// exactly where pi's terminal UI puts it, so a message reads the same
+    /// in both. `data` is the image as base64, `mime` its media type: TIFF and
+    /// BMP (what macOS screenshots often carry) are written as PNG, which every
+    /// model and pi's `read` tool understand. Empty when it could not be saved.
+    pub fn attach_image(data: String, mime: String) -> String {
+        let Some(bytes) = base64_decode(&data) else {
+            return String::new();
+        };
+        let (extension, convert) = match mime.as_str() {
+            "image/jpeg" | "image/jpg" => ("jpg", false),
+            "image/webp" => ("webp", false),
+            "image/gif" => ("gif", false),
+            "image/tiff" => ("tiff", true),
+            "image/bmp" => ("bmp", true),
+            _ => ("png", false),
+        };
+        let path = std::env::temp_dir().join(format!("pi-clipboard-{}.{extension}", unique_id()));
+        if std::fs::write(&path, &bytes).is_err() {
+            return String::new();
+        }
+        if !convert {
+            return path.display().to_string();
+        }
+        // `sips` is the only converter on a Mac; elsewhere the file is kept as
+        // it came, so a model that reads it still gets the picture.
+        let png = path.with_extension("png");
+        let converted = std::process::Command::new("sips")
+            .args(["-s", "format", "png"])
+            .arg(&path)
+            .arg("--out")
+            .arg(&png)
+            .output();
+        let _ = std::fs::remove_file(&path);
+        match converted {
+            Ok(output) if output.status.success() => png.display().to_string(),
+            _ => path.display().to_string(),
+        }
+    }
+
+    /// A short, stable path for a file that goes into a message: a temporary
+    /// symlink named as the file is, so the message reads well while the
+    /// original stays where it is. Empty when the file has no name.
+    pub fn attach_file(path: String) -> String {
+        let original = std::path::Path::new(&path);
+        let Some(name) = original.file_name() else {
+            return String::new();
+        };
+        let directory = std::env::temp_dir()
+            .join("pi-gpui-attachments")
+            .join(unique_id());
+        if std::fs::create_dir_all(&directory).is_err() {
+            return String::new();
+        }
+        let link = directory.join(name);
+        let created = std::os::unix::fs::symlink(original, &link).is_ok();
+        if created {
+            link.display().to_string()
+        } else {
+            String::new()
+        }
+    }
+
+    /// Bytes that go into a message without a file behind them (a PDF copied
+    /// from a viewer): written under the attachments folder with `name`, so the
+    /// message can name it. Empty when it could not be written.
+    pub fn attach_bytes(data: String, name: String) -> String {
+        let Some(name) = std::path::Path::new(&name).file_name() else {
+            return String::new();
+        };
+        let Some(bytes) = base64_decode(&data) else {
+            return String::new();
+        };
+        let directory = std::env::temp_dir()
+            .join("pi-gpui-attachments")
+            .join(unique_id());
+        if std::fs::create_dir_all(&directory).is_err() {
+            return String::new();
+        }
+        let path = directory.join(name);
+        match std::fs::write(&path, bytes) {
+            Ok(()) => path.display().to_string(),
+            Err(_) => String::new(),
+        }
     }
 
     /// Syntax colors for a file's diff lines, as ranges within each line.
@@ -447,11 +530,8 @@ impl Backend {
         let Ok(view) = pi_core::octet::history::read(Path::new(&path)) else {
             return "[]".to_owned();
         };
-        let (lines, current) = pi_core::tree::from_session(
-            &view.entries,
-            &view.labels,
-            view.head.as_deref(),
-        );
+        let (lines, current) =
+            pi_core::tree::from_session(&view.entries, &view.labels, view.head.as_deref());
         serde_json::Value::Array(
             lines
                 .into_iter()
@@ -492,10 +572,7 @@ impl Backend {
             return "[]".to_owned();
         };
         let rgb = |key: &str, fallback: (u8, u8, u8)| -> (u8, u8, u8) {
-            parsed[key]
-                .as_str()
-                .and_then(parse_hex)
-                .unwrap_or(fallback)
+            parsed[key].as_str().and_then(parse_hex).unwrap_or(fallback)
         };
         let syntax = syntax_colors(&colors);
         let Some(spans) = pi_core::highlight::highlight(&code, Some(&language), &syntax) else {
@@ -569,32 +646,33 @@ impl Backend {
         let args: serde_json::Value = serde_json::from_str(&args).unwrap_or_default();
         let details: serde_json::Value = serde_json::from_str(&details).unwrap_or_default();
         let known = known_projects();
-        let rows: Vec<serde_json::Value> =
-            pi_core::session_links::collect(&rules, &tool, &args, &details)
-                .into_iter()
-                .map(|link| {
-                    let state = pi_core::session_links::inspect(&link.file, &known);
-                    serde_json::json!({
-                        "file": link.file.display().to_string(),
-                        "label": link.label,
-                        "state": match state {
-                            pi_core::session_links::LinkState::Session { workspace, title } => {
-                                serde_json::json!({
-                                    "kind": "session",
-                                    "workspace": workspace.display().to_string(),
-                                    "title": title,
-                                })
-                            }
-                            pi_core::session_links::LinkState::Unavailable { short, long } => {
-                                serde_json::json!({ "kind": "unavailable", "short": short, "long": long })
-                            }
-                            pi_core::session_links::LinkState::Checking => {
-                                serde_json::json!({ "kind": "checking" })
-                            }
-                        },
-                    })
-                })
-                .collect();
+        let rows: Vec<serde_json::Value> = pi_core::session_links::collect(
+            &rules, &tool, &args, &details,
+        )
+        .into_iter()
+        .map(|link| {
+            let state = pi_core::session_links::inspect(&link.file, &known);
+            serde_json::json!({
+                "file": link.file.display().to_string(),
+                "label": link.label,
+                "state": match state {
+                    pi_core::session_links::LinkState::Session { workspace, title } => {
+                        serde_json::json!({
+                            "kind": "session",
+                            "workspace": workspace.display().to_string(),
+                            "title": title,
+                        })
+                    }
+                    pi_core::session_links::LinkState::Unavailable { short, long } => {
+                        serde_json::json!({ "kind": "unavailable", "short": short, "long": long })
+                    }
+                    pi_core::session_links::LinkState::Checking => {
+                        serde_json::json!({ "kind": "checking" })
+                    }
+                },
+            })
+        })
+        .collect();
         serde_json::Value::Array(rows).to_string()
     }
 
@@ -685,12 +763,7 @@ impl Plugins {
     }
 
     /// Runs a command a plugin declared, starting the plugin if needed.
-    pub fn run_command(
-        &self,
-        command: String,
-        workspace: String,
-        session: String,
-    ) -> String {
+    pub fn run_command(&self, command: String, workspace: String, session: String) -> String {
         let mut host = self.host.lock().unwrap();
         let workspace = (!workspace.is_empty()).then_some(workspace);
         let session = (!session.is_empty()).then_some(session);
@@ -925,7 +998,10 @@ impl Session {
         let Some(live) = guard.as_ref() else {
             return "Start a session before moving in its tree.".to_owned();
         };
-        live.handle.navigate(id, summarize).err().unwrap_or_default()
+        live.handle
+            .navigate(id, summarize)
+            .err()
+            .unwrap_or_default()
     }
 
     /// Copies the branch ending at `checkpoint` (empty: the whole session)
@@ -1273,8 +1349,7 @@ fn parse_hex(text: &str) -> Option<(u8, u8, u8)> {
 
 /// The theme's code colors, as the highlighter wants them.
 fn syntax_colors(colors: &str) -> pi_core::highlight::SyntaxColors {
-    let parsed: serde_json::Value =
-        serde_json::from_str(colors).unwrap_or(serde_json::Value::Null);
+    let parsed: serde_json::Value = serde_json::from_str(colors).unwrap_or(serde_json::Value::Null);
     let rgb = |key: &str, fallback: (u8, u8, u8)| -> (u8, u8, u8) {
         parsed[key].as_str().and_then(parse_hex).unwrap_or(fallback)
     };
@@ -1323,9 +1398,8 @@ fn save_projects(projects: &[PathBuf]) -> bool {
         return false;
     };
     let text = std::fs::read_to_string(&path).unwrap_or_else(|_| "{}".to_owned());
-    let mut state: serde_json::Value = serde_json::from_str(&text).unwrap_or_else(|_| {
-        serde_json::json!({})
-    });
+    let mut state: serde_json::Value =
+        serde_json::from_str(&text).unwrap_or_else(|_| serde_json::json!({}));
     state["workspaces"] = serde_json::Value::Array(
         projects
             .iter()
@@ -1344,4 +1418,107 @@ fn plugins_rules() -> Vec<pi_core::session_links::SessionLinkRule> {
         }
     }
     rules
+}
+
+/// A name no other attachment of this run takes: the clock, the process, and
+/// a counter, as pi's terminal UI names them.
+fn unique_id() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_nanos());
+    format!(
+        "{:x}-{:x}-{:x}",
+        nanos,
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+/// The bytes behind a base64 string, as `btoa` writes them (standard alphabet,
+/// padding kept). `None` when it is not base64.
+fn base64_decode(text: &str) -> Option<Vec<u8>> {
+    fn value(character: u8) -> Option<u32> {
+        Some(match character {
+            b'A'..=b'Z' => u32::from(character - b'A'),
+            b'a'..=b'z' => u32::from(character - b'a') + 26,
+            b'0'..=b'9' => u32::from(character - b'0') + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        })
+    }
+    let bytes: Vec<u8> = text
+        .bytes()
+        .filter(|byte| !byte.is_ascii_whitespace())
+        .collect();
+    let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
+    let mut buffer = 0u32;
+    let mut bits = 0u32;
+    for byte in bytes {
+        if byte == b'=' {
+            break;
+        }
+        let value = value(byte)?;
+        buffer = (buffer << 6) | value;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buffer >> bits) as u8);
+        }
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_the_base64_btoa_writes() {
+        assert_eq!(base64_decode("aGk=").unwrap(), b"hi");
+        assert_eq!(base64_decode("aGVsbG8=").unwrap(), b"hello");
+        assert_eq!(base64_decode("").unwrap(), Vec::<u8>::new());
+        // Whitespace, as a wrapped string carries it, changes nothing.
+        assert_eq!(base64_decode("aG Vs\nbG8=").unwrap(), b"hello");
+        assert!(base64_decode("not base64!").is_none());
+    }
+
+    #[test]
+    fn a_pasted_png_keeps_its_bytes_where_pi_puts_them() {
+        let path = Backend::attach_image("aGk=".to_owned(), "image/png".to_owned());
+        assert!(path.ends_with(".png"), "{path}");
+        assert!(path.contains("pi-clipboard-"), "{path}");
+        assert_eq!(std::fs::read(&path).unwrap(), b"hi");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn bytes_without_a_file_land_under_the_name_they_came_with() {
+        let path = Backend::attach_bytes("aGk=".to_owned(), "report.pdf".to_owned());
+        assert!(path.ends_with("report.pdf"), "{path}");
+        assert!(path.contains("pi-gpui-attachments"), "{path}");
+        assert_eq!(std::fs::read(&path).unwrap(), b"hi");
+        let _ = std::fs::remove_dir_all(std::path::Path::new(&path).parent().unwrap());
+        // A name that is a path is only kept for its last part, never followed.
+        let escaped = Backend::attach_bytes("aGk=".to_owned(), "../escape.txt".to_owned());
+        assert!(escaped.ends_with("escape.txt"), "{escaped}");
+        let _ = std::fs::remove_dir_all(std::path::Path::new(&escaped).parent().unwrap());
+    }
+
+    #[test]
+    fn a_file_gets_a_short_name_and_points_at_the_original() {
+        let directory = std::env::temp_dir().join("pi-gpui-attach-test");
+        std::fs::create_dir_all(&directory).unwrap();
+        let original = directory.join("notes.txt");
+        std::fs::write(&original, b"hello").unwrap();
+        let link = Backend::attach_file(original.display().to_string());
+        assert!(link.ends_with("notes.txt"), "{link}");
+        assert!(link.contains("pi-gpui-attachments"), "{link}");
+        assert_eq!(std::fs::read_to_string(&link).unwrap(), "hello");
+        let _ = std::fs::remove_dir_all(std::path::Path::new(&link).parent().unwrap());
+        let _ = std::fs::remove_dir_all(&directory);
+    }
 }

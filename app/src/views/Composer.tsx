@@ -3,6 +3,8 @@
 // `src/chat.rs` and the field's own metrics in `src/text_input.rs`.
 
 import { Image, Scroll, Text, View } from "nsh";
+import type { PasteEvent } from "nsh";
+import { attachmentsIn, type Attachment } from "../lib/attachments";
 import { Input } from "nsh/base";
 import { Icon, Spinner } from "../ui/icons";
 import { IconButton } from "../ui/primitives";
@@ -435,6 +437,13 @@ export function Composer(props: {
   onCompact: () => void;
   /** The field itself, so an overlay that takes the keys can blur it. */
   onFieldRef?: (node: any) => void;
+  /** A paste with files on it: the images and files it names are put in the
+   * message as paths, and the text the paste carried goes in as usual. */
+  onPaste?: (event: PasteEvent) => void;
+  /** What the message carries besides its words. */
+  attachments: Attachment[];
+  /** Takes one back out of the message. */
+  onRemoveAttachment: (path: string) => void;
 }) {
   const colors = props.colors;
   const hasText = props.text.trim().length > 0;
@@ -477,10 +486,58 @@ export function Composer(props: {
         >
           {/* The field itself: it grows with the text up to ten lines. Enter
               sends it; Shift+Enter adds a line. */}
+          {/* What the message carries besides its words: each attachment by
+              name, and a cross that takes it back out of the message. */}
+          {props.attachments.length > 0 ? (
+            <View
+              style={{
+                flexDirection: "row",
+                flexWrap: "wrap",
+                alignItems: "center",
+                gap: 6,
+                paddingHorizontal: 8,
+                paddingTop: 8,
+              }}
+            >
+              {props.attachments.map((attachment) => (
+                <View
+                  style={{
+                    height: 24,
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 4,
+                    paddingLeft: 6,
+                    paddingRight: 2,
+                    borderRadius: 5,
+                    borderWidth: 1,
+                    borderColor: colors.border,
+                    backgroundColor: colors.elementBackground,
+                  }}
+                >
+                  <Icon
+                    name={attachment.image ? "Eye" : "File"}
+                    colors={colors}
+                    size="xsmall"
+                    color="muted"
+                  />
+                  <Text style={{ fontSize: 11, color: colors.textMuted }}>{attachment.label}</Text>
+                  <View
+                    testID={`drop-attachment-${attachment.label}`}
+                    style={{ padding: 3, borderRadius: 4, cursor: "pointer" }}
+                    onPress={() => props.onRemoveAttachment(attachment.path)}
+                  >
+                    <Icon name="Close" colors={colors} size="xsmall" color="muted" />
+                  </View>
+                </View>
+              ))}
+            </View>
+          ) : null}
+
           <Input
             ref={props.onFieldRef}
             testID="composer-input"
             value={props.text}
+            onPaste={(event: PasteEvent) => props.onPaste?.(event)}
             onChange={(event: { value: string }) => props.onChangeText(event.value)}
             onSubmit={() => props.onSubmit()}
             placeholder={props.placeholder}
