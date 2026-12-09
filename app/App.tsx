@@ -230,7 +230,8 @@ function App() {
   const page = signal<Page>("chat");
   const section = signal<SettingsSection>("Appearance");
   // Read once from Rust: the settings file, and where things live.
-  const stored = JSON.parse(Backend.settings()) as {
+  const settingsJson = JSON.parse(Backend.settings()) as Record<string, unknown>;
+  const stored = settingsJson as unknown as {
     theme: string;
     uiFont: string;
     agentSize: number;
@@ -297,6 +298,33 @@ function App() {
   };
   const extensions = signal(readExtensions());
 
+  // The values the plugin settings hold, as the settings file keeps them: a
+  // plugin's own are the top-level keys named `<plugin>.<key>`.
+  const pluginValues = signal<Record<string, unknown>>(
+    Object.fromEntries(
+      Object.entries(settingsJson).filter(([key]) => key.includes(".")),
+    ),
+  );
+
+  // Writes one of them, then shows what the file now holds.
+  const writePluginValue = (key: string, value: unknown) => {
+    if (!Backend.setSetting(key, JSON.stringify(value))) {
+      notice.set({ tone: "error", text: `Could not save ${key}.` });
+      return;
+    }
+    pluginValues.update((values) => ({ ...values, [key]: value }));
+    settings.update((state) => ({
+      ...state,
+      pluginValues: { ...state.pluginValues, [key]: value },
+    }));
+  };
+
+  // A command a plugin declared, run in the workspace the docks show.
+  const runPluginCommand = (id: string) => {
+    const error = plugins.runCommand(id, workspaces()[0]?.path ?? "", activeSession() ?? "");
+    if (error) notice.set({ tone: "error", text: error });
+  };
+
   const settings = signal<SettingsState>({
     theme: stored.theme,
     uiFont: stored.uiFont,
@@ -311,6 +339,8 @@ function App() {
     installedExtensions: extensions().installed,
     officialExtensions: extensions().official,
     pluginSettings: pluginCatalog().settings,
+    pluginCommands: pluginCatalog().commands,
+    pluginValues: pluginValues(),
     pluginErrors: pluginCatalog().errors,
   });
 
@@ -988,12 +1018,7 @@ function App() {
       active: false,
       })),
             onRunPluginCommand: (id: string) => {
-      const error = plugins.runCommand(
-      id,
-      workspaces()[0]?.path ?? "",
-      activeSession() ?? "",
-      );
-      if (error) notice.set({ tone: "error", text: error });
+      runPluginCommand(id);
             },
             pickerOpen: pickerOpen(),
             onTogglePicker: () => pickerOpen.set(!pickerOpen()),
@@ -1253,6 +1278,11 @@ function App() {
                 Backend.setSetting("buffer_font_size", String(codeSize));
               }}
               onOpenSettingsFile={() => Backend.openFile(settings().settingsPath)}
+              onPluginValue={writePluginValue}
+              onRunPluginCommand={runPluginCommand}
+              onOpenPluginsFolder={() =>
+                Backend.openFolder(`${settings().dataDirectory}/plugins`)
+              }
               onExtensionAction={(action, id) => {
                 const result = Backend.extensionAction(action, id);
                 const next = readExtensions();

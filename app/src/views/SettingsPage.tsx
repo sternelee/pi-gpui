@@ -2,6 +2,7 @@
 // on the right. Matches `render_settings_page` in `src/hub.rs`.
 
 import { Scroll, Text, View } from "nsh";
+import { Input } from "nsh/base";
 import { Icon } from "../ui/icons";
 import { IconButton } from "../ui/primitives";
 import { LABEL_SIZE, type ThemeColors } from "../lib/theme";
@@ -22,7 +23,7 @@ const SECTION_ICON: Record<SettingsSection, "Eye" | "TextSize" | "Tool" | "Spark
 const DESCRIPTIONS: Record<SettingsSection, string> = {
   Appearance: "The theme, and the themes of your own that sit beside it.",
   Fonts: "The interface font, and the size and font of code.",
-  Plugins: "Settings that the installed plugins declare.",
+  Plugins: "The installed plugins: their commands, and the settings they declare.",
   Extensions: "octet's extension bundles: what is installed, and what can be.",
   About: "The settings file, where it lives, and this build.",
 };
@@ -191,6 +192,73 @@ function Value(props: { text: string; colors: ThemeColors }) {
   );
 }
 
+/** A setting a plugin declares, as the control its kind asks for. Each of them
+ * writes the value back the moment it changes, as the settings file does. */
+function PluginControl(props: {
+  setting: PluginSetting;
+  value: unknown;
+  colors: ThemeColors;
+  onChange: (value: unknown) => void;
+}) {
+  const colors = props.colors;
+  const kind = props.setting.kind;
+  const testID = `plugin-${props.setting.pluginId}-${props.setting.key}`;
+  if (kind.type === "toggle") {
+    return (
+      <Segmented
+        options={["Off", "On"]}
+        selected={props.value === true ? "On" : "Off"}
+        colors={colors}
+        onSelect={(choice) => props.onChange(choice === "On")}
+      />
+    );
+  }
+  if (kind.type === "choice") {
+    return (
+      <Segmented
+        options={kind.options ?? []}
+        selected={typeof props.value === "string" ? props.value : ""}
+        colors={colors}
+        onSelect={(choice) => props.onChange(choice)}
+      />
+    );
+  }
+  if (kind.type === "number") {
+    const value = typeof props.value === "number" ? props.value : 0;
+    const min = kind.min ?? Number.NEGATIVE_INFINITY;
+    const max = kind.max ?? Number.POSITIVE_INFINITY;
+    return (
+      <Stepper
+        value={value}
+        colors={colors}
+        onStep={(delta) => props.onChange(Math.min(max, Math.max(min, value + delta)))}
+      />
+    );
+  }
+  return (
+    <Input
+      testID={testID}
+      value={typeof props.value === "string" ? props.value : ""}
+      placeholder="Not set"
+      onChange={(event: { value: string }) => props.onChange(event.value)}
+      onSubmit={() => {}}
+      style={{
+        width: 220,
+        height: 24,
+        paddingHorizontal: 6,
+        borderRadius: 5,
+        borderWidth: 1,
+        borderColor: colors.border,
+        backgroundColor: colors.elementBackground,
+        fontSize: LABEL_SIZE.small,
+        color: colors.text,
+        placeholderColor: colors.textPlaceholder,
+        caretColor: colors.textAccent,
+      }}
+    />
+  );
+}
+
 export interface ExtensionBundle {
   id: string;
   version: string;
@@ -214,6 +282,14 @@ export interface PluginSetting {
   default: unknown;
 }
 
+/** A command a plugin declares: the composer runs it, and so does this page. */
+export interface PluginCommand {
+  id: string;
+  pluginId: string;
+  title: string;
+  keybinding?: string;
+}
+
 export interface SettingsState {
   theme: string;
   uiFont: string;
@@ -230,6 +306,10 @@ export interface SettingsState {
   officialExtensions: OfficialBundle[];
   /** The settings the installed plugins declare. */
   pluginSettings: PluginSetting[];
+  /** The commands they declare. */
+  pluginCommands: PluginCommand[];
+  /** What the settings file holds for them, by `<plugin>.<key>`. */
+  pluginValues: Record<string, unknown>;
   /** Manifests that could not be read. */
   pluginErrors: string[];
 }
@@ -245,6 +325,12 @@ export function SettingsPage(props: {
   onStepCodeSize: (delta: number) => void;
   onOpenSettingsFile: () => void;
   onExtensionAction: (action: string, id: string) => void;
+  /** Writes one of a plugin's settings, by `<plugin>.<key>`. */
+  onPluginValue: (key: string, value: unknown) => void;
+  /** Runs a command a plugin declares. */
+  onRunPluginCommand: (id: string) => void;
+  /** Opens the folder the plugins live in. */
+  onOpenPluginsFolder: () => void;
   onClose: () => void;
 }) {
   const colors = props.colors;
@@ -331,44 +417,81 @@ export function SettingsPage(props: {
           list.push(setting);
           byPlugin.set(setting.pluginId, list);
         }
+        const ids = [
+          ...new Set([
+            ...byPlugin.keys(),
+            ...state.pluginCommands.map((command) => command.pluginId),
+          ]),
+        ];
+        const pluginsDirectory = `${state.dataDirectory}/plugins`;
         return (
           <>
-            <Group title="PLUGIN SETTINGS" colors={colors} />
-            {byPlugin.size === 0 ? (
+            <Group title="PLUGINS" colors={colors} />
+            {ids.length === 0 ? (
               <Row
                 title="No plugins installed"
-                description={`Plugins go in ${state.dataDirectory}/plugins, each a folder with a plugin.json.`}
+                description={`Plugins go in ${pluginsDirectory}, each a folder with a plugin.json.`}
                 colors={colors}
               >
-                <Value text="" colors={colors} />
+                <ActionButton
+                  label="Open folder"
+                  colors={colors}
+                  onPress={props.onOpenPluginsFolder}
+                />
               </Row>
             ) : (
-              [...byPlugin.entries()].map(([pluginId, settings]) => (
+              ids.map((pluginId) => (
                 <>
                   <Group title={pluginId.toUpperCase()} colors={colors} />
-                  {settings.map((setting) => (
-                    <Row
-                      title={setting.title}
-                      description={setting.description || setting.key}
-                      colors={colors}
-                    >
-                      <Value
-                        text={
-                          setting.kind.type === "toggle"
-                            ? "On / off"
-                            : setting.kind.type === "choice"
-                              ? (setting.kind.options ?? []).join(" · ")
-                              : setting.kind.type === "number"
-                                ? `${setting.kind.min ?? 0}–${setting.kind.max ?? "∞"}`
-                                : "Text"
+                  {state.pluginCommands
+                    .filter((command) => command.pluginId === pluginId)
+                    .map((command) => (
+                      <Row
+                        title={command.title}
+                        description={
+                          command.keybinding ? `Command, ${command.keybinding}` : "Command"
                         }
                         colors={colors}
-                      />
-                    </Row>
-                  ))}
+                      >
+                        <ActionButton
+                          label="Run"
+                          colors={colors}
+                          onPress={() => props.onRunPluginCommand(command.id)}
+                        />
+                      </Row>
+                    ))}
+                  {(byPlugin.get(pluginId) ?? []).map((setting) => {
+                    const key = `${setting.pluginId}.${setting.key}`;
+                    return (
+                      <Row
+                        title={setting.title}
+                        description={setting.description || setting.key}
+                        colors={colors}
+                      >
+                        <PluginControl
+                          setting={setting}
+                          value={state.pluginValues[key] ?? setting.default}
+                          colors={colors}
+                          onChange={(value) => props.onPluginValue(key, value)}
+                        />
+                      </Row>
+                    );
+                  })}
                 </>
               ))
             )}
+            <Group title="FOLDER" colors={colors} />
+            <Row
+              title="Plugins folder"
+              description={pluginsDirectory}
+              colors={colors}
+            >
+              <ActionButton
+                label="Open"
+                colors={colors}
+                onPress={props.onOpenPluginsFolder}
+              />
+            </Row>
             {state.pluginErrors.length > 0 ? (
               <>
                 <Group title="NOT LOADED" colors={colors} />

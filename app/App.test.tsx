@@ -66,7 +66,8 @@ test("every section draws its rows", async () => {
   const app = await openApp();
   await settings(app);
   await app.press("Plugins");
-  expect(app.texts()).toContain("PLUGIN SETTINGS");
+  expect(app.texts()).toContain("FOLDER");
+  expect(app.texts()).toContain("Plugins folder");
   await app.press("Extensions");
   expect(app.texts()).toContain("INSTALLED");
   expect(app.texts()).toContain("AVAILABLE");
@@ -300,4 +301,41 @@ test("a paste carries its files to the field", async () => {
   const heard = app.texts().join(" ");
   expect(heard).toContain('files:1 uris:0 text:"words"');
   expect(heard).toContain("bytes:close.svg:");
+});
+
+// A plugin's settings are drawn as the kind each one declares, and every
+// control writes `<plugin>.<key>` as the settings file keeps it. The catalog is
+// the probe's own, so the test does not depend on what is installed here.
+test("a plugin's settings write under its name", async () => {
+  const app = await open("./src/views/SettingsPlugins.probe.tsx", { width: 900, height: 700 });
+  // The probe keeps what it was told on screen, one line per callback.
+  const told = (prefix: string) => app.texts().find((line) => line.startsWith(prefix)) ?? "";
+
+  // The plugin names itself, its command, its rows, and what could not load.
+  expect(app.texts()).toContain("HELLO");
+  expect(app.texts()).toContain("Say hello");
+  expect(app.texts()).toContain("Command, mod+shift+h");
+  expect(app.texts()).toContain("second/plugin.json: no id");
+  expect(app.texts()).toContain("PLUGINS");
+  // The values the settings file holds are what the controls show.
+  expect(app.texts()).toContain("On");
+  expect(told("ran:")).toBe("ran:");
+
+  // A command runs, and each kind writes its own value: the toggle the one it
+  // now holds, the choice its label, and the number one step from where it was.
+  await app.press("Run");
+  expect(told("ran:")).toBe("ran:hello.run");
+  await app.press("Off");
+  expect(told("written:")).toBe("written:hello.loud=false");
+  await app.press("Hi");
+  expect(told("written:")).toBe('written:hello.loud=false,hello.greeting="Hi"');
+  await app.press("+");
+  expect(told("written:")).toBe(
+    'written:hello.loud=false,hello.greeting="Hi",hello.repeat=3',
+  );
+
+  // A text setting starts empty and writes what is typed into it.
+  expect(app.value("id:plugin-hello-signature") ?? "").toBe("");
+  await app.type("id:plugin-hello-signature", "Ada");
+  expect(told("written:")).toContain('hello.signature="Ada"');
 });
