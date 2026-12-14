@@ -172,7 +172,7 @@ pub enum OctetEvent {
 }
 
 /// The octet release this build embeds; keep it in step with the Cargo.toml tag.
-pub const VERSION: &str = "0.10.7";
+pub const VERSION: &str = "0.10.9";
 
 /// One octet runtime for the process: sessions and the debug entry share it.
 pub fn runtime() -> &'static tokio::runtime::Runtime {

@@ -4139,7 +4139,7 @@ impl HubView {
                 Action::Remove(entry.id.clone()),
             );
             // An official bundle is released once per octet version and pins
-            // that version exactly (`requires_octet = "=0.10.7"`), so the only
+            // that version exactly (`requires_octet = "=0.10.9"`), so the only
             // thing an update could bring is a bundle for a different octet -
             // which this build refuses to load anyway. A bundle this build
             // accepts is therefore already the newest one, and Update would

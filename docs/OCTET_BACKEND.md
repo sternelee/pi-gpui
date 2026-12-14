@@ -8,7 +8,7 @@ agent backend; the rest of that document still holds.
 
 ## What octet is
 
-octet 0.10.7 is a Rust coding agent with a lot in common with pi: sessions as
+octet 0.10.9 is a Rust coding agent with a lot in common with pi: sessions as
 append-only JSONL, skills, subagents, tool use against a workspace, an extension
 API whose processes speak JSON-RPC, compaction, and a pi compatibility adapter
 for pi *extensions*. Its own session format is not pi's, and it imports no pi
@@ -61,7 +61,7 @@ Consequences to keep in mind:
 - `Cargo.lock` changes broadly, not just by octet's own dependencies.
 - A future octet release may re-pin a shared crate to a version that fights
   gpui-fast; check `cargo update -p <crate>` before assuming a bump is trivial.
-- The dependency is a git tag (`v0.10.7`) because nothing is published to
+- The dependency is a git tag (`v0.10.9`) because nothing is published to
   crates.io; `Cargo.lock` pins the commit. Bumping means editing the tag and
   re-resolving.
 
@@ -209,7 +209,7 @@ rather than reimplementing a credential store or a package verifier.
 
 ### Extension packages: the installer, in process
 
-Researched against octet 0.10.7. octet's installer is private:
+Researched against octet 0.10.9. octet's installer is private:
 
 | Piece | Where | Visibility |
 |---|---|---|
@@ -412,7 +412,7 @@ product layer and the CRATE exposes no library entry point for them, so they
 would be a subprocess by necessity; the GUI has no panel for that yet, and no
 terminal stand-in is shipped.
 
-### Session tree: the seam (checked against octet 0.10.7)
+### Session tree: the seam (checked against octet 0.10.9)
 
 What the overlay needs, and where it comes from:
 

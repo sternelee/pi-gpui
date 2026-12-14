@@ -3941,8 +3941,8 @@ dependencies = [
 
 [[package]]
 name = "octet-agent"
-version = "0.10.7"
-source = "git+https://github.com/skaft-software/octet?tag=v0.10.7#ac07781a0019e8989f453b54276d50f516d80b50"
+version = "0.10.9"
+source = "git+https://github.com/skaft-software/octet?tag=v0.10.9#710084c62fb0e2f97301c72c4fa8c2299ec0f1fd"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -3973,8 +3973,8 @@ dependencies = [
 
 [[package]]
 name = "octet-ai"
-version = "0.10.7"
-source = "git+https://github.com/skaft-software/octet?tag=v0.10.7#ac07781a0019e8989f453b54276d50f516d80b50"
+version = "0.10.9"
+source = "git+https://github.com/skaft-software/octet?tag=v0.10.9#710084c62fb0e2f97301c72c4fa8c2299ec0f1fd"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -4203,7 +4203,7 @@ dependencies = [
 
 [[package]]
 name = "pi-gpui"
-version = "0.2.16"
+version = "0.2.17"
 dependencies = [
  "base64 0.23.1",
  "block",

@@ -41,8 +41,8 @@ libc = "0.2"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 # octet's engine, linked into this process (feature `octet`). Cargo fetches the
 # tag once; `Cargo.lock` pins the commit, so a new octet is a tag change.
-octet-agent = { git = "https://github.com/skaft-software/octet", tag = "v0.10.7" }
-octet-ai = { git = "https://github.com/skaft-software/octet", tag = "v0.10.7" }
+octet-agent = { git = "https://github.com/skaft-software/octet", tag = "v0.10.9" }
+octet-ai = { git = "https://github.com/skaft-software/octet", tag = "v0.10.9" }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "net", "io-util"] }
 # Both already come with gpui; octet endpoint construction reads them directly.
 url = "2"
