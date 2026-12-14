@@ -60,11 +60,11 @@ impl ChatView {
             .is_some_and(|(focused, _)| focused == call_id);
 
         let hint = if !live {
-            "Playing in a newer message"
+            t!("plugin-playing-elsewhere")
         } else if focused {
-            "Esc to release the keyboard"
+            t!("plugin-release-keyboard")
         } else {
-            "Click to play"
+            t!("plugin-click-to-play")
         };
         let screen = div()
             .relative()
@@ -98,7 +98,7 @@ impl ChatView {
                                 .gap(px(6.))
                                 .child(Spinner::new().size(IconSize::XSmall))
                                 .child(
-                                    Label::new(format!("Starting {}…", view.title))
+                                    Label::new(t!("plugin-starting", title = view.title))
                                         .size(LabelSize::Small)
                                         .color(Color::Muted),
                                 ),

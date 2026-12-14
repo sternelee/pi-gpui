@@ -16,7 +16,7 @@
 #   PI_GPUI_ARCHIVE=path    install from a local tarball (no download)
 set -eu
 
-REPOSITORY="bytesbay/pi-gpui"
+REPOSITORY="sternelee/pi-gpui"
 
 fail() {
     echo "pi-gpui: $1" >&2
@@ -29,7 +29,7 @@ need() {
 
 main() {
     if [ "$(uname -s)" != "Linux" ]; then
-        fail "this installer is for Linux; on macOS run: brew install --cask bytesbay/tap/pi-gpui"
+        fail "this installer is for Linux; on macOS download the dmg from https://github.com/sternelee/pi-gpui/releases"
     fi
     case "$(uname -m)" in
         x86_64 | amd64) arch=x86_64 ;;

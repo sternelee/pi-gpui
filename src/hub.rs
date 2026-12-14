@@ -197,6 +197,10 @@ struct SettingsPage {
     /// octet's extension bundles: what the last read found, and the output of
     /// the last install, update or removal.
     extensions: ExtensionsPage,
+    /// The language dropdown is open.
+    language_open: bool,
+    /// When it last closed: the click that closed it arrives right after.
+    language_closed_at: Option<Instant>,
 }
 
 /// The parts of the settings page, one per sidebar entry. The order here is
@@ -221,13 +225,13 @@ impl SettingsSection {
         SettingsSection::About,
     ];
 
-    fn title(self) -> &'static str {
+    fn title(self) -> String {
         match self {
-            SettingsSection::Appearance => "Appearance",
-            SettingsSection::Fonts => "Fonts",
-            SettingsSection::Plugins => "Plugins",
-            SettingsSection::Extensions => "Extensions",
-            SettingsSection::About => "About",
+            SettingsSection::Appearance => t!("settings-appearance"),
+            SettingsSection::Fonts => t!("settings-fonts"),
+            SettingsSection::Plugins => t!("settings-plugins"),
+            SettingsSection::Extensions => t!("settings-extensions"),
+            SettingsSection::About => t!("settings-about-section"),
         }
     }
 
@@ -242,20 +246,20 @@ impl SettingsSection {
     }
 
     /// One line under the section's heading, saying what lives there.
-    fn description(self) -> &'static str {
+    fn description(self) -> String {
         match self {
-            SettingsSection::Appearance => {
-                "The theme, and the themes of your own that sit beside it."
-            }
-            SettingsSection::Fonts => "The interface font, and the size and font of code.",
-            SettingsSection::Plugins => "Settings that the installed plugins declare.",
-            SettingsSection::Extensions => {
-                "octet's extension bundles: what is installed, and what can be."
-            }
-            SettingsSection::About => "The settings file, where it lives, and this build.",
+            SettingsSection::Appearance => t!("settings-section-appearance-about"),
+            SettingsSection::Fonts => t!("settings-section-fonts-about"),
+            SettingsSection::Plugins => t!("settings-section-plugins-about"),
+            SettingsSection::Extensions => t!("settings-section-extensions-about"),
+            SettingsSection::About => t!("settings-section-about-about"),
         }
     }
 }
+
+/// A click that arrives this soon after the language list closed is the one
+/// that closed it: it must not open it again.
+const LANGUAGE_MENU_REOPEN_GUARD: Duration = Duration::from_millis(250);
 
 /// How long the refresh button keeps spinning at least, so a click is answered
 /// even when the read itself finishes before the next animation frame.
@@ -529,15 +533,15 @@ impl HubView {
                     let current = updater.read(cx).current_version();
                     this.notice = match result {
                         UpdateStatus::UpToDate | UpdateStatus::Idle => Some((
-                            format!("Pi GPUI {current} is up to date."),
+                            t!("hub-up-to-date", version = current),
                             Color::Default,
                         )),
                         UpdateStatus::Ready(version) => Some((
-                            format!("Pi GPUI {version} is ready: use \"Restart to update\" in the title bar."),
+                            t!("hub-update-ready", version = version),
                             Color::Default,
                         )),
                         UpdateStatus::Failed(error) => {
-                            Some((format!("Update failed: {error}"), Color::Warning))
+                            Some((t!("hub-update-failed", error = error), Color::Warning))
                         }
                         UpdateStatus::Checking | UpdateStatus::Downloading(_) => None,
                     };
@@ -655,9 +659,10 @@ impl HubView {
             AutoUpdater::global(cx).update(cx, |updater, _| updater.take_updated_from());
         if let Some(previous) = updated_from {
             this.notice = Some((
-                format!(
-                    "Updated to Pi GPUI {} (from {previous}).",
-                    env!("CARGO_PKG_VERSION")
+                t!(
+                    "hub-updated",
+                    version = env!("CARGO_PKG_VERSION"),
+                    previous = previous
                 ),
                 Color::Default,
             ));
@@ -678,9 +683,9 @@ impl HubView {
         }
         let answer = window.prompt(
             gpui::PromptLevel::Warning,
-            "pi is still working. Restart anyway?",
-            Some("Running work stops; the sessions themselves are saved."),
-            &["Restart", "Cancel"],
+            &t!("hub-restart-question"),
+            Some(&t!("hub-restart-about")),
+            &[t!("hub-restart").as_str(), t!("hub-cancel").as_str()],
             cx,
         );
         cx.spawn(async move |_, cx| {
@@ -720,8 +725,8 @@ impl HubView {
         let answer = window.prompt(
             gpui::PromptLevel::Warning,
             &question,
-            Some("Running work stops; the sessions themselves are saved."),
-            &["Reload", "Cancel"],
+            Some(&t!("hub-restart-about")),
+            &[t!("hub-reload").as_str(), t!("hub-cancel").as_str()],
             cx,
         );
         cx.spawn(async move |this, cx| {
@@ -773,7 +778,7 @@ impl HubView {
                     Some(chat) => chat.update(cx, |chat, cx| chat.apply_plugin_edit(event, cx)),
                     None => {
                         self.notice = Some((
-                            "Open a session first: the plugin has nowhere to insert text."
+                            t!("hub-plugin-needs-session")
                                 .to_string(),
                             Color::Warning,
                         ));
@@ -843,7 +848,7 @@ impl HubView {
             .filter(|path| path.is_dir())
         else {
             self.notice = Some((
-                format!("Cannot open {url}: no such project folder."),
+                t!("hub-link-no-project", url = url),
                 Color::Warning,
             ));
             cx.notify();
@@ -881,14 +886,14 @@ impl HubView {
         // On macOS our own picker reuses one panel; gpui's builds a new one each
         // time and blocks the main thread while doing it.
         #[cfg(target_os = "macos")]
-        let picker = platform::pick_folders("Add");
+        let picker = platform::pick_folders(t!("hub-add"));
         #[cfg(not(target_os = "macos"))]
         let picker = {
             let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
                 files: false,
                 directories: true,
                 multiple: true,
-                prompt: Some("Add".into()),
+                prompt: Some(t!("hub-add").into()),
             });
             async move {
                 match paths.await {
@@ -911,7 +916,7 @@ impl HubView {
                     Ok(None) => {}
                     Err(error) => {
                         this.notice = Some((
-                            format!("Could not open the folder picker: {error}"),
+                            t!("hub-picker-failed", error = error),
                             Color::Warning,
                         ));
                     }
@@ -1027,7 +1032,7 @@ impl HubView {
         match workspace {
             Some(workspace) => self.start_chat(&workspace, None, cx),
             None => {
-                self.notice = Some(("Add a project first.".to_string(), Color::Warning));
+                self.notice = Some((t!("hub-add-a-project-first").to_string(), Color::Warning));
                 cx.notify();
             }
         }
@@ -1598,7 +1603,7 @@ impl HubView {
                 eprintln!("pi-gpui: saving workspaces failed: {error}");
                 this.update(cx, |this, cx| {
                     this.notice = Some((
-                        format!("Could not save the project list: {error}"),
+                        t!("hub-projects-not-saved", error = error),
                         Color::Warning,
                     ));
                     cx.notify();
@@ -1734,7 +1739,12 @@ impl HubView {
         // Leaving the session tabs there made the first one look like the page's
         // title.
         if let Some(page) = self.page_name() {
-            return Some(self.render_page_tab(page, &colors, cx));
+            let icon = if self.settings_page.is_some() {
+                IconName::Gear
+            } else {
+                IconName::Search
+            };
+            return Some(self.render_page_tab(&page, icon, &colors, cx));
         }
         let tabs: Vec<AnyElement> = self
             .tab_chats()
@@ -1759,7 +1769,7 @@ impl HubView {
                     IconButton::new("close-all-tabs", IconName::CloseAll)
                         .size(ButtonSize::Compact)
                         .icon_size(IconSize::Small)
-                        .tooltip(Tooltip::text("Close all sessions"))
+                        .tooltip(Tooltip::text(t!("hub-close-all-sessions")))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.confirm_close_all(window, cx);
                         })),
@@ -1885,7 +1895,7 @@ impl HubView {
                         .size(ButtonSize::Compact)
                         .icon_size(IconSize::XSmall)
                         .tooltip(Tooltip::with_optional_keys(
-                            "Close session",
+                            t!("hub-close-session"),
                             is_active.then(|| "⌘W".into()),
                         ))
                         .on_click(cx.listener({
@@ -2018,14 +2028,14 @@ impl HubView {
                 .gap(px(2.))
                 .child(
                     IconButton::new("search-sessions", IconName::Search)
-                        .tooltip(Tooltip::with_keys("Search sessions", "⌘⇧F"))
+                        .tooltip(Tooltip::with_keys(t!("search-title"), "⌘⇧F"))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.open_session_search(&SearchSessions, window, cx)
                         })),
                 )
                 .child(
                     IconButton::new("add-workspace", IconName::Plus)
-                        .tooltip(Tooltip::with_keys("Add project", "⌘O"))
+                        .tooltip(Tooltip::with_keys(t!("hub-add-project"), "⌘O"))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.prompt_add_workspace(&AddWorkspace, window, cx)
                         })),
@@ -2068,7 +2078,7 @@ impl HubView {
         let colors = cx.theme().colors.clone();
         let kind = menu.kind;
         let target = self.docks.side_of(kind).other();
-        let item = |id: &'static str, icon: IconName, label: &'static str| {
+        let item = |id: &'static str, icon: IconName, label: SharedString| {
             h_flex()
                 .id(id)
                 .h(px(28.))
@@ -2081,14 +2091,27 @@ impl HubView {
                 .child(Label::new(label).size(LabelSize::Small))
         };
         let move_item = match target {
-            DockSide::Left => item("menu-move-panel", IconName::PanelLeft, "Move to the left"),
-            DockSide::Right => item("menu-move-panel", IconName::PanelRight, "Move to the right"),
+            DockSide::Left => item(
+                "menu-move-panel",
+                IconName::PanelLeft,
+                t!("hub-move-to-the-left").into(),
+            ),
+            DockSide::Right => item(
+                "menu-move-panel",
+                IconName::PanelRight,
+                t!("hub-move-to-the-right").into(),
+            ),
         }
         .on_click(cx.listener(move |this, _, _, cx| {
             this.panel_menu = None;
             this.move_panel(kind, target, cx);
         }));
-        let hide = item("menu-hide-panel", IconName::Close, "Hide panel").on_click(cx.listener(
+        let hide = item(
+            "menu-hide-panel",
+            IconName::Close,
+            t!("hub-hide-panel").into(),
+        )
+        .on_click(cx.listener(
             move |this, _, _, cx| {
                 this.panel_menu = None;
                 let side = this.docks.side_of(kind);
@@ -2122,7 +2145,7 @@ impl HubView {
     /// What the macOS menu bar holds, for platforms without one.
     fn render_app_menu(&self, position: Point<Pixels>, cx: &mut Context<Self>) -> AnyElement {
         let colors = cx.theme().colors.clone();
-        let item = |id: &'static str, label: &'static str, keys: Option<&'static str>| {
+        let item = |id: &'static str, label: SharedString, keys: Option<&'static str>| {
             h_flex()
                 .id(id)
                 .h(px(28.))
@@ -2138,27 +2161,27 @@ impl HubView {
                 )
                 .children(keys.map(KeyHint::new))
         };
-        let settings = item("app-menu-settings", "Settings", Some("⌘,")).on_click(cx.listener(
+        let settings = item("app-menu-settings", t!("settings-title").into(), Some("⌘,")).on_click(cx.listener(
             |this, _, window, cx| {
                 this.app_menu = None;
                 this.open_settings(&OpenSettings, window, cx);
             },
         ));
-        let updates = item("app-menu-updates", "Check for Updates", None).on_click(cx.listener(
+        let updates = item("app-menu-updates", t!("setup-check-for-updates").into(), None).on_click(cx.listener(
             |this, _, _, cx| {
                 this.app_menu = None;
                 AutoUpdater::global(cx).update(cx, |updater, cx| updater.check(true, cx));
                 cx.notify();
             },
         ));
-        let about = item("app-menu-about", "About Pi GPUI", None).on_click(cx.listener(
+        let about = item("app-menu-about", t!("hub-about").into(), None).on_click(cx.listener(
             |this, _, _, cx| {
                 this.app_menu = None;
                 cx.open_url(&crate::updater::repository_url());
                 cx.notify();
             },
         ));
-        let quit = item("app-menu-quit", "Quit", Some("⌘Q")).on_click(|_, _, cx| cx.quit());
+        let quit = item("app-menu-quit", t!("hub-quit").into(), Some("⌘Q")).on_click(|_, _, cx| cx.quit());
         deferred(
             anchored()
                 .position(position)
@@ -2317,7 +2340,7 @@ impl HubView {
                 IconButton::new(("new-chat", index), IconName::Plus)
                     .size(ButtonSize::Compact)
                     .icon_size(IconSize::XSmall)
-                    .tooltip(Tooltip::with_keys("New session", "⌘N"))
+                    .tooltip(Tooltip::with_keys(t!("chat-new-session"), "⌘N"))
                     .on_click(cx.listener({
                         let path = path.clone();
                         move |this, _, _, cx| this.start_chat(&path, None, cx)
@@ -2329,9 +2352,9 @@ impl HubView {
                     .icon_size(IconSize::XSmall)
                     .disabled(running)
                     .tooltip(Tooltip::text(if running {
-                        "Work is running: stop it first"
+                        t!("hub-remove-while-running")
                     } else {
-                        "Remove from list"
+                        t!("hub-remove-project")
                     }))
                     .on_click(cx.listener({
                         let path = path.clone();
@@ -2377,7 +2400,7 @@ impl HubView {
             }
             if hidden_count > 0 {
                 let label = if show_hidden {
-                    "Hide hidden sessions".to_string()
+                    t!("hub-hide-hidden-sessions").to_string()
                 } else if hidden_count == 1 {
                     "1 hidden session".to_string()
                 } else {
@@ -2417,14 +2440,14 @@ impl HubView {
             if rows.is_empty() {
                 let placeholder = match entry.sessions_state {
                     SessionsState::Loaded => h_flex().child(
-                        Label::new("No sessions yet")
+                        Label::new(t!("hub-no-sessions-yet"))
                             .size(LabelSize::Small)
                             .color(Color::Placeholder),
                     ),
                     SessionsState::Loading | SessionsState::NotLoaded => h_flex()
                         .gap(px(6.))
                         .child(Spinner::new().size(IconSize::XSmall))
-                        .child(LoadingLabel::new("Loading sessions…").size(LabelSize::Small)),
+                        .child(LoadingLabel::new(t!("hub-loading-sessions")).size(LabelSize::Small)),
                 };
                 rows.push(
                     div()
@@ -2612,7 +2635,7 @@ impl HubView {
         )
         .size(ButtonSize::Compact)
         .icon_size(IconSize::XSmall)
-        .tooltip(Tooltip::text("More"))
+        .tooltip(Tooltip::text(t!("hub-more")))
         .on_click(cx.listener({
             let row = row.clone();
             move |this, _, window, cx| {
@@ -2635,7 +2658,7 @@ impl HubView {
             )
             .size(ButtonSize::Compact)
             .icon_size(IconSize::XSmall)
-            .tooltip(Tooltip::text(if hidden { "Show" } else { "Hide" }))
+            .tooltip(Tooltip::text(if hidden { t!("plugin-show") } else { t!("plugin-hide") }))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.toggle_hidden(file.clone(), cx);
             }))
@@ -2648,7 +2671,7 @@ impl HubView {
             .size(ButtonSize::Compact)
             .icon_size(IconSize::XSmall)
             .tooltip(Tooltip::with_optional_keys(
-                "Close session",
+                t!("hub-close-session"),
                 is_active.then(|| "⌘W".into()),
             ))
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -2665,7 +2688,7 @@ impl HubView {
             .size(ButtonSize::Compact)
             .icon_size(IconSize::XSmall)
             .icon_color(Color::Error)
-            .tooltip(Tooltip::text("Move to Trash"))
+            .tooltip(Tooltip::text(t!("hub-move-to-trash")))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.delete_session(row.clone(), cx);
             }))
@@ -2708,7 +2731,7 @@ impl HubView {
             .as_ref()
             .is_some_and(|file| self.hidden_sessions.contains(file));
         let item =
-            |id: &'static str, icon: IconName, label: &'static str, color: Color, enabled: bool| {
+            |id: &'static str, icon: IconName, label: SharedString, color: Color, enabled: bool| {
                 h_flex()
                     .id(id)
                     .h(px(28.))
@@ -2727,7 +2750,7 @@ impl HubView {
         let rename = item(
             "menu-rename",
             IconName::Pencil,
-            "Rename",
+            t!("hub-rename").into(),
             Color::Default,
             true,
         )
@@ -2747,9 +2770,9 @@ impl HubView {
                 IconName::EyeOff
             },
             if hidden {
-                "Show session"
+                t!("hub-show-session").into()
             } else {
-                "Hide session"
+                t!("hub-hide-session").into()
             },
             Color::Default,
             has_file,
@@ -2767,7 +2790,7 @@ impl HubView {
             item(
                 "menu-close",
                 IconName::Close,
-                "Close session",
+                t!("hub-close-session").into(),
                 Color::Default,
                 true,
             )
@@ -2779,7 +2802,7 @@ impl HubView {
         let delete = item(
             "menu-delete",
             IconName::Trash,
-            "Delete…",
+            t!("hub-delete-menu").into(),
             Color::Error,
             has_file && !running,
         )
@@ -2820,7 +2843,7 @@ impl HubView {
 
     fn start_rename(&mut self, row: SessionRow, window: &mut Window, cx: &mut Context<Self>) {
         let input = cx.new(|cx| {
-            let mut input = TextInput::single_line("Session name", cx);
+            let mut input = TextInput::single_line(t!("hub-session-name"), cx);
             input.set_text(row.title.clone(), cx);
             input
         });
@@ -2924,8 +2947,8 @@ impl HubView {
         let answer = window.prompt(
             gpui::PromptLevel::Warning,
             &question,
-            Some("Closing stops the runs. The sessions themselves are kept."),
-            &["Close All", "Cancel"],
+            Some(&t!("hub-close-all-about")),
+            &[t!("hub-close-all").as_str(), t!("hub-cancel").as_str()],
             cx,
         );
         cx.spawn(async move |this, cx| {
@@ -2956,8 +2979,8 @@ impl HubView {
         let answer = window.prompt(
             gpui::PromptLevel::Warning,
             &format!("Close \"{}\"?", sessions::one_line(&view.read(cx).title(), 60)),
-            Some("pi is still working in this session. Closing it stops the run. The session itself is kept."),
-            &["Close", "Cancel"],
+            Some(&t!("hub-close-about")),
+            &[t!("login-close").as_str(), t!("hub-cancel").as_str()],
             cx,
         );
         cx.spawn(async move |this, cx| {
@@ -3018,8 +3041,8 @@ impl HubView {
         let answer = window.prompt(
             gpui::PromptLevel::Warning,
             &format!("Delete \"{}\"?", sessions::one_line(&row.title, 60)),
-            Some("The session file moves to the Trash, so it can still be restored from there."),
-            &["Delete", "Cancel"],
+            Some(&t!("hub-delete-about")),
+            &[t!("hub-delete-confirm").as_str(), t!("hub-cancel").as_str()],
             cx,
         );
         cx.spawn(async move |this, cx| {
@@ -3100,7 +3123,7 @@ impl HubView {
             InstallationState::Checking => h_flex()
                 .gap(px(6.))
                 .child(Spinner::new().size(IconSize::XSmall))
-                .child(LoadingLabel::new("Starting octet…").size(LabelSize::Small))
+                .child(LoadingLabel::new(t!("chat-starting-agent")).size(LabelSize::Small))
                 .into_any_element(),
             InstallationState::Ready => h_flex()
                 .gap(px(6.))
@@ -3115,7 +3138,7 @@ impl HubView {
         let settings = IconButton::new("footer-settings", IconName::Gear)
             .size(ButtonSize::Compact)
             .icon_size(IconSize::XSmall)
-            .tooltip(Tooltip::with_keys("Settings", "⌘,"))
+            .tooltip(Tooltip::with_keys(t!("settings-title"), "⌘,"))
             .on_click(cx.listener(|this, _, window, cx| {
                 this.open_settings(&OpenSettings, window, cx)
             }));
@@ -3130,11 +3153,11 @@ impl HubView {
     }
 
     /// The name of the full-page surface on screen, if one is open.
-    fn page_name(&self) -> Option<&'static str> {
+    fn page_name(&self) -> Option<String> {
         if self.settings_page.is_some() {
-            Some("Settings")
+            Some(t!("settings-title"))
         } else if self.search_open {
-            Some("Search")
+            Some(t!("titlebar-search"))
         } else {
             None
         }
@@ -3162,7 +3185,7 @@ impl HubView {
                     IconButton::new("copy-session", IconName::Copy)
                         .size(ButtonSize::Compact)
                         .icon_size(IconSize::Small)
-                        .tooltip(Tooltip::text("Copy this session"))
+                        .tooltip(Tooltip::text(t!("hub-copy-session")))
                         .on_click(cx.listener(|this, _, _, cx| {
                             let Some(chat) = this.active_chat.clone() else {
                                 return;
@@ -3170,13 +3193,13 @@ impl HubView {
                             let text = chat.read(cx).transcript_text();
                             if text.trim().is_empty() {
                                 this.notice = Some((
-                                    "This session has nothing to copy yet.".to_string(),
+                                    t!("hub-nothing-to-copy-yet"),
                                     Color::Muted,
                                 ));
                             } else {
                                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
                                 this.notice = Some((
-                                    "Copied the session.".to_string(),
+                                    t!("hub-copied-the-session"),
                                     Color::Default,
                                 ));
                             }
@@ -3189,9 +3212,9 @@ impl HubView {
                         .icon_size(IconSize::Small)
                         .toggle_state(wide)
                         .tooltip(Tooltip::text(if wide {
-                            "Use a readable column"
+                            t!("hub-width-readable")
                         } else {
-                            "Use the whole width"
+                            t!("hub-width-full")
                         }))
                         .on_click(cx.listener(|this, _, _, cx| {
                             if let Some(chat) = this.active_chat.clone() {
@@ -3205,14 +3228,11 @@ impl HubView {
 
     fn render_page_tab(
         &self,
-        name: &'static str,
+        name: &str,
+        icon: IconName,
         colors: &crate::ui::ThemeColors,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let icon = match name {
-            "Settings" => IconName::Gear,
-            _ => IconName::Search,
-        };
         h_flex()
             .id("page-tab")
             .flex_none()
@@ -3238,10 +3258,10 @@ impl HubView {
                             .size(ButtonSize::Compact)
                             .icon_size(IconSize::XSmall)
                             .tooltip(Tooltip::with_keys(
-                                if name == "Settings" {
-                                    "Close settings"
+                                if name == t!("settings-title") {
+                                    t!("hub-close-settings")
                                 } else {
-                                    "Close search"
+                                    t!("search-close-search")
                                 },
                                 "Esc",
                             ))
@@ -3276,6 +3296,8 @@ impl HubView {
                 ui_font: text_field(settings.ui_font_family.clone(), ".SystemUIFont", cx),
                 code_font: text_field(settings.buffer_font_family.clone(), "JetBrains Mono NL", cx),
                 plugin_fields: Default::default(),
+                language_open: false,
+                language_closed_at: None,
                 extensions: ExtensionsPage {
                     pi_input: Some(text_field(
                         SharedString::default(),
@@ -3435,9 +3457,9 @@ impl HubView {
         };
 
         let theme_options = [
-            (settings::THEME_SYSTEM, "System"),
-            (settings::THEME_LIGHT, "Ayu Light"),
-            (settings::THEME_DARK, "Ayu Dark"),
+            (settings::THEME_SYSTEM, t!("settings-mode-system")),
+            (settings::THEME_LIGHT, "Ayu Light".to_string()),
+            (settings::THEME_DARK, "Ayu Dark".to_string()),
         ];
         // A segmented control, as in Zed's settings.
         let theme_control = h_flex()
@@ -3492,7 +3514,7 @@ impl HubView {
                 user_themes
                     .errors
                     .iter()
-                    .map(|error| format!("Theme not loaded: {error}")),
+                    .map(|error| t!("settings-theme-not-loaded", error = error)),
             )
             .collect();
         let custom_chips = (!theme_names.is_empty()).then(|| {
@@ -3544,7 +3566,7 @@ impl HubView {
             .gap(px(6.))
             .children(custom_chips)
             .child(
-                Button::new("new-theme", "New theme")
+                Button::new("new-theme", t!("settings-new-theme"))
                     .icon(IconName::Plus)
                     .on_click(
                         cx.listener(|this, _, _, cx| match settings::create_theme_file() {
@@ -3592,6 +3614,211 @@ impl HubView {
                 }))
         });
 
+        // The language of the interface: the system's, or one of the catalogs.
+        // A dropdown, since the list grows with every catalog that ships and
+        // every language file the user adds beside them.
+        let languages = cx.global::<crate::i18n::UserLanguages>();
+        let language_setting = current.language.clone();
+        let follows_system = language_setting.eq_ignore_ascii_case(crate::i18n::SYSTEM);
+        let language_options: Vec<(String, String, bool)> = std::iter::once((
+            crate::i18n::SYSTEM.to_string(),
+            t!("settings-language-system"),
+            follows_system,
+        ))
+        .chain(languages.available.iter().map(|language| {
+            (
+                language.code.clone(),
+                language.name.clone(),
+                !follows_system && language.code.eq_ignore_ascii_case(&language_setting),
+            )
+        }))
+        .collect();
+        let language_problems = languages.problems.clone();
+        let languages_directory = languages.directory.clone().unwrap_or_default();
+        let chosen = language_options
+            .iter()
+            .find(|(_, _, selected)| *selected)
+            .map_or_else(|| t!("settings-language-system"), |(_, label, _)| label.clone());
+        let language_open = page.language_open;
+        // One row of the list: the same for the languages and for the two
+        // actions under them.
+        let menu_row = |id: String, label: SharedString| {
+            h_flex()
+                .id(ElementId::Name(id.into()))
+                .flex_none()
+                .h(px(26.))
+                .px(px(8.))
+                .gap(px(8.))
+                .justify_between()
+                .items_center()
+                .rounded(px(5.))
+                .cursor_pointer()
+                .hover(|style| style.bg(colors.ghost_element_hover))
+                .child(Label::new(label).size(LabelSize::Small))
+        };
+        let language_control = div()
+            .relative()
+            .w(px(220.))
+            .child(
+                h_flex()
+                    .id("language-picker")
+                    .h(px(30.))
+                    .w_full()
+                    .px(px(10.))
+                    .gap(px(8.))
+                    .justify_between()
+                    .items_center()
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(if language_open {
+                        colors.border
+                    } else {
+                        colors.border_variant
+                    })
+                    .bg(colors.element_background)
+                    .cursor_pointer()
+                    .hover(|style| style.bg(colors.element_hover))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(page) = &mut this.settings_page {
+                            let just_closed = page
+                                .language_closed_at
+                                .is_some_and(|at| at.elapsed() < LANGUAGE_MENU_REOPEN_GUARD);
+                            page.language_closed_at = None;
+                            page.language_open = !page.language_open && !just_closed;
+                            cx.notify();
+                        }
+                    }))
+                    .child(Label::new(chosen).size(LabelSize::Small))
+                    .child(
+                        Icon::new(IconName::ChevronDown)
+                            .size(IconSize::XSmall)
+                            .color(Color::Muted),
+                    ),
+            )
+            .when(language_open, |this| {
+                // Its top edge one pixel below the picker's bottom edge: the
+                // wrapper is exactly as tall as the picker, so `top_0` plus a
+                // margin of that height (and a pixel, so the two borders do
+                // not meet) is flush, with no gap to guess.
+                this.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .mt(px(31.))
+                        .w_full()
+                        .child(
+                            deferred(
+                                v_flex()
+                                    .id("language-menu")
+                                    .w(px(220.))
+                                    .p(px(4.))
+                                    .rounded(px(8.))
+                                    .border_1()
+                                    .border_color(colors.border)
+                                    .bg(colors.elevated_surface_background)
+                                    .shadow_lg()
+                                    .occlude()
+                                    .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                                        if let Some(page) = &mut this.settings_page {
+                                            page.language_open = false;
+                                            page.language_closed_at = Some(Instant::now());
+                                            cx.notify();
+                                        }
+                                    }))
+                                    .children(language_options.into_iter().map(
+                                        |(code, label, selected)| {
+                                            menu_row(format!("language-option:{code}"), label.into())
+                                                .when(selected, |this| {
+                                                    this.child(
+                                                        Icon::new(IconName::Check)
+                                                            .size(IconSize::XSmall)
+                                                            .color(Color::Accent),
+                                                    )
+                                                })
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    settings::set(cx, "language", json!(code));
+                                                    if let Some(page) = &mut this.settings_page {
+                                                        page.language_open = false;
+                                                    }
+                                                    cx.notify();
+                                                }))
+                                        },
+                                    ))
+                                    .child(div().my(px(4.)).h(px(1.)).bg(colors.border_variant))
+                                    .child(
+                                        menu_row(
+                                            "language-new".to_string(),
+                                            t!("settings-new-language").into(),
+                                        )
+                                        .on_click(cx.listener({
+                                            let directory = languages_directory.clone();
+                                            move |this, _, _, cx| {
+                                                if let Some(page) = &mut this.settings_page {
+                                                    page.language_open = false;
+                                                }
+                                                match crate::i18n::create_language_file(&directory) {
+                                                    Ok((path, code)) => {
+                                                        settings::set(cx, "language", json!(code));
+                                                        open_in_editor(&path);
+                                                    }
+                                                    Err(error) => {
+                                                        this.notice = Some((
+                                                            t!(
+                                                                "settings-could-not-create-a-language",
+                                                                error = error
+                                                            ),
+                                                            Color::Warning,
+                                                        ));
+                                                    }
+                                                }
+                                                cx.notify();
+                                            }
+                                        })),
+                                    )
+                                    .child(
+                                        menu_row(
+                                            "language-folder".to_string(),
+                                            t!("settings-open-the-languages-folder").into(),
+                                        )
+                                        .on_click(cx.listener({
+                                            let directory = languages_directory.clone();
+                                            move |this, _, _, cx| {
+                                                if let Some(page) = &mut this.settings_page {
+                                                    page.language_open = false;
+                                                }
+                                                std::fs::create_dir_all(&directory).ok();
+                                                platform::reveal_in_file_manager(&directory);
+                                                cx.notify();
+                                            }
+                                        })),
+                                    ),
+                                )
+                                .with_priority(1),
+                            ),
+                    )
+            })
+            .into_any_element();
+        let language_banner = (!language_problems.is_empty()).then(|| {
+            v_flex()
+                .mt(px(8.))
+                .gap(px(4.))
+                .px(px(12.))
+                .py(px(8.))
+                .rounded(px(6.))
+                .bg(colors.warning_background)
+                .children(language_problems.into_iter().map(|problem| {
+                    h_flex()
+                        .gap(px(8.))
+                        .child(
+                            Icon::new(IconName::Warning)
+                                .size(IconSize::XSmall)
+                                .color(Color::Warning),
+                        )
+                        .child(Label::new(problem).size(LabelSize::Small))
+                }))
+        });
+
         let stepper = |key: &'static str, value: f32, cx: &mut Context<Self>| {
             let step = |delta: f32| {
                 move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
@@ -3607,7 +3834,7 @@ impl HubView {
                         ElementId::Name(format!("{key}-down").into()),
                         IconName::Dash,
                     )
-                    .tooltip(Tooltip::text("Smaller"))
+                    .tooltip(Tooltip::text(t!("settings-smaller")))
                     .on_click(step(-1.)),
                 )
                 .child(
@@ -3615,11 +3842,11 @@ impl HubView {
                         .w(px(44.))
                         .flex()
                         .justify_center()
-                        .child(Label::new(format!("{} px", value as u64))),
+                        .child(Label::new(t!("settings-pixels", value = value as u64))),
                 )
                 .child(
                     IconButton::new(ElementId::Name(format!("{key}-up").into()), IconName::Plus)
-                        .tooltip(Tooltip::text("Larger"))
+                        .tooltip(Tooltip::text(t!("settings-larger")))
                         .on_click(step(1.)),
                 )
                 .into_any_element()
@@ -3670,19 +3897,17 @@ impl HubView {
                             .text_size(px(20.))
                             .line_height(px(28.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("Settings"),
+                            .child(t!("settings-title")),
                     )
                     .child(
-                        Label::new(format!(
-                            "Saved in {path_label}. The file is the source of truth: edit it by hand or let an agent change it, and the app applies it on save."
-                        ))
+                        Label::new(t!("settings-about", file = path_label))
                         .size(LabelSize::Small)
                         .color(Color::Muted),
                     ),
             )
             .child(
                 IconButton::new("close-settings", IconName::Close)
-                    .tooltip(Tooltip::text("Close settings"))
+                    .tooltip(Tooltip::text(t!("hub-close-settings")))
                     .on_click(cx.listener(|this, _, _, cx| this.close_settings(cx))),
             );
 
@@ -3767,39 +3992,42 @@ impl HubView {
         match page.section {
             SettingsSection::Appearance => {
                 rows.push(row(
-                    "Theme".into(),
-                    "System follows the system light or dark mode and switches between the two Ayu themes.".into(),
+                    t!("settings-theme").into(),
+                    t!("settings-theme-about").into(),
                     theme_control,
                 ));
                 rows.push(row(
-                    "Your themes".into(),
-                    format!(
-                        "JSON files in {themes_label}. Six colors are enough; Zed themes work too. Edits apply on save."
-                    )
-                    .into(),
+                    t!("settings-your-themes").into(),
+                    t!("settings-your-themes-about", folder = themes_label).into(),
                     custom_control,
                 ));
                 rows.extend(theme_banner.map(|banner| banner.into_any_element()));
+                rows.push(row(
+                    t!("settings-language").into(),
+                    t!("settings-language-about").into(),
+                    language_control,
+                ));
+                rows.extend(language_banner.map(|banner| banner.into_any_element()));
             }
             SettingsSection::Fonts => {
                 rows.push(row(
-                    "Interface font".into(),
-                    "Font family of the whole interface. \".SystemUIFont\" is the system font.".into(),
+                    t!("settings-interface-font").into(),
+                    t!("settings-interface-font-about").into(),
                     field("ui_font_family", &page.ui_font, cx),
                 ));
                 rows.push(row(
-                    "Message size".into(),
-                    "Text size of your messages and the agent's answers.".into(),
+                    t!("settings-message-size").into(),
+                    t!("settings-message-size-about").into(),
                     stepper("agent_font_size", current.agent_font_size, cx),
                 ));
                 rows.push(row(
-                    "Code font".into(),
-                    "Font family of code blocks, tool output and inline code.".into(),
+                    t!("settings-code-font").into(),
+                    t!("settings-code-font-about").into(),
                     field("buffer_font_family", &page.code_font, cx),
                 ));
                 rows.push(row(
-                    "Code size".into(),
-                    "Text size of code blocks and tool output.".into(),
+                    t!("settings-code-size").into(),
+                    t!("settings-code-size-about").into(),
                     stepper("buffer_font_size", current.buffer_font_size, cx),
                 ));
             }
@@ -3809,11 +4037,9 @@ impl HubView {
                         v_flex()
                             .py(px(16.))
                             .gap(px(4.))
-                            .child(Label::new("No plugin declares a setting."))
+                            .child(Label::new(t!("settings-plugins-empty")))
                             .child(
-                                Label::new(
-                                    "A plugin adds its own rows here when its manifest has a settings section.",
-                                )
+                                Label::new(t!("settings-plugins-empty-about"))
                                 .size(LabelSize::Small)
                                 .color(Color::Muted),
                             )
@@ -3828,9 +4054,9 @@ impl HubView {
             }
             SettingsSection::About => {
                 rows.push(row(
-                    "Settings file".into(),
-                    format!("{path_label} is the source of truth. Edit it by hand or let an agent change it, and the app applies it on save.").into(),
-                    Button::new("open-settings-file", "Open settings.json")
+                    t!("settings-file").into(),
+                    t!("settings-about", file = path_label).into(),
+                    Button::new("open-settings-file", t!("settings-open-settings-json"))
                         .icon(IconName::File)
                         .style(ButtonStyle::Filled)
                         .on_click({
@@ -3840,9 +4066,9 @@ impl HubView {
                         .into_any_element(),
                 ));
                 rows.push(row(
-                    "Themes folder".into(),
-                    format!("{themes_label} holds one JSON file per theme of your own.").into(),
-                    Button::new("open-themes-folder-about", "Open folder")
+                    t!("settings-themes-folder").into(),
+                    t!("settings-themes-folder-about", folder = themes_label).into(),
+                    Button::new("open-themes-folder-about", t!("settings-open-folder"))
                         .icon(IconName::FolderOpen)
                         .on_click({
                             let directory = settings::themes_directory();
@@ -3855,7 +4081,7 @@ impl HubView {
                 ));
                 rows.push(row(
                     "Pi GPUI".into(),
-                    "The app's own version. It updates itself from this repository's GitHub releases.".into(),
+                    t!("settings-version-about").into(),
                     Label::new(env!("CARGO_PKG_VERSION"))
                         .size(LabelSize::Small)
                         .color(Color::Muted)
@@ -3863,7 +4089,7 @@ impl HubView {
                 ));
                 rows.push(row(
                     "octet".into(),
-                    "The coding agent linked into this binary: same models, extensions and sessions as the terminal.".into(),
+                    t!("settings-agent-about").into(),
                     Label::new(crate::octet::VERSION)
                         .size(LabelSize::Small)
                         .color(Color::Muted)
@@ -3959,7 +4185,7 @@ impl HubView {
 
         use crate::octet::extensions::Action;
 
-        let control = |label: &'static str, id: String, enabled: bool, action: Action| {
+        let control = |label: SharedString, id: String, enabled: bool, action: Action| {
             let button = Button::new(ElementId::Name(id.into()), label).size(ButtonSize::Compact);
             let button = if enabled {
                 button.on_click(cx.listener(move |this, _, _, cx| {
@@ -4133,7 +4359,7 @@ impl HubView {
         // What is installed, with the actions that apply to one.
         for entry in installed {
             let remove = control(
-                "Remove",
+                t!("piup-remove").into(),
                 format!("extension-remove:{}", entry.id),
                 !running,
                 Action::Remove(entry.id.clone()),
@@ -4147,7 +4373,7 @@ impl HubView {
             let up_to_date = entry.requires_octet == format!("={}", crate::octet::VERSION);
             let update = (!up_to_date).then(|| {
                 control(
-                    "Update",
+                    t!("piup-update").into(),
                     format!("extension-update:{}", entry.id),
                     !running,
                     Action::Update(entry.id.clone()),
@@ -4202,7 +4428,7 @@ impl HubView {
                 official.id.into(),
                 official.summary.into(),
                 control(
-                    "Install",
+                    t!("piup-install").into(),
                     format!("extension-install:{}", official.id),
                     !running,
                     Action::Install(official.id.to_string()),
@@ -4255,7 +4481,12 @@ impl HubView {
         rows.push(row(
             "Install everything".into(),
             "Install every official extension that is not installed yet. Downloads from octet's GitHub release.".into(),
-            control("Install all", "extension-install-all".into(), !running, Action::InstallAll),
+            control(
+                t!("piup-install-all").into(),
+                "extension-install-all".into(),
+                !running,
+                Action::InstallAll,
+            ),
         ));
 
         // The action in flight, or the last one's output.
@@ -4329,7 +4560,7 @@ impl HubView {
                     .bg(colors.editor_background)
                     .child(
                         Label::new(if text.is_empty() {
-                            "No output.".to_string()
+                            t!("log-no-output").to_string()
                         } else {
                             text
                         })
@@ -4509,14 +4740,14 @@ impl HubView {
     /// Picks a local release archive for `octet extension install --path`.
     fn pick_extension_archive(&mut self, cx: &mut Context<Self>) {
         #[cfg(target_os = "macos")]
-        let picker = platform::pick_file("Choose a release archive");
+        let picker = platform::pick_file(t!("extensions-choose-archive"));
         #[cfg(not(target_os = "macos"))]
         let picker = {
             let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
                 files: true,
                 directories: false,
                 multiple: false,
-                prompt: Some("Choose a release archive".into()),
+                prompt: Some(t!("extensions-choose-archive")),
             });
             async move {
                 match paths.await {
@@ -4724,12 +4955,12 @@ impl HubView {
                     ChatStatus::Busy => h_flex()
                         .gap(px(6.))
                         .child(Spinner::new().size(IconSize::XSmall).color(Color::Accent))
-                        .child(LoadingLabel::new("Working").size(LabelSize::Small)),
+                        .child(LoadingLabel::new(t!("titlebar-working")).size(LabelSize::Small)),
                     ChatStatus::Ready => h_flex()
                         .gap(px(6.))
                         .child(Indicator::dot(Color::Success))
                         .child(
-                            Label::new("Ready")
+                            Label::new(t!("login-ready"))
                                 .size(LabelSize::Small)
                                 .color(Color::Muted),
                         ),
@@ -4737,7 +4968,7 @@ impl HubView {
                         .gap(px(6.))
                         .child(Indicator::dot(Color::Error))
                         .child(
-                            Label::new("Stopped")
+                            Label::new(t!("titlebar-stopped"))
                                 .size(LabelSize::Small)
                                 .color(Color::Muted),
                         ),
@@ -4753,9 +4984,9 @@ impl HubView {
             ),
         };
         let page_title = if self.settings_page.is_some() {
-            Some("Settings")
+            Some(t!("settings-title"))
         } else if self.search_open {
-            Some("Search")
+            Some(t!("titlebar-search"))
         } else {
             None
         };
@@ -4890,7 +5121,7 @@ impl HubView {
                     .when_some(self.active_chat.clone(), |this, chat| {
                         this.child(
                             IconButton::new("session-tree", IconName::ListTree)
-                                .tooltip(Tooltip::with_keys("Session tree", "⌘⇧T"))
+                                .tooltip(Tooltip::with_keys(t!("chat-session-tree"), "⌘⇧T"))
                                 .on_click(move |_, window, cx| {
                                     chat.update(cx, |chat, cx| chat.toggle_tree(window, cx))
                                 }),
@@ -4908,9 +5139,9 @@ impl HubView {
                         )
                         .tooltip(Tooltip::with_keys(
                             if expanded {
-                                "Collapse step details"
+                                t!("titlebar-collapse-step-details")
                             } else {
-                                "Expand step details"
+                                t!("titlebar-expand-step-details")
                             },
                             "⌘⇧E",
                         ))
@@ -4923,7 +5154,7 @@ impl HubView {
                         this.child(
                             IconButton::new("app-menu", IconName::Ellipsis)
                                 .toggle_state(self.app_menu.is_some())
-                                .tooltip(Tooltip::text("Settings and more"))
+                                .tooltip(Tooltip::text(t!("titlebar-settings-and-more")))
                                 .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
                                     // Below the button, right edges roughly aligned.
                                     let click = event.position();
@@ -4944,11 +5175,16 @@ impl HubView {
             return None;
         }
         let (id, icon, title, keys) = match side {
-            DockSide::Left => ("toggle-left-dock", IconName::PanelLeft, "Left panel", "⌘B"),
+            DockSide::Left => (
+                "toggle-left-dock",
+                IconName::PanelLeft,
+                t!("titlebar-left-panel"),
+                "⌘B",
+            ),
             DockSide::Right => (
                 "toggle-right-dock",
                 IconName::PanelRight,
-                "Right panel",
+                t!("titlebar-right-panel"),
                 "⌘R",
             ),
         };
@@ -4973,17 +5209,17 @@ impl HubView {
                     .gap(px(6.))
                     .child(Spinner::new().size(IconSize::XSmall).color(Color::Muted))
                     .child(
-                        Label::new(format!("Downloading {version}"))
+                        Label::new(t!("titlebar-downloading", version = version))
                             .size(LabelSize::XSmall)
                             .color(Color::Muted),
                     )
                     .into_any_element(),
             ),
             UpdateStatus::Ready(version) => Some(
-                Button::new("restart-to-update", "Restart to update")
+                Button::new("restart-to-update", t!("titlebar-restart-to-update"))
                     .icon(IconName::Refresh)
                     .style(ButtonStyle::Tinted(TintColor::Accent))
-                    .tooltip(Tooltip::text(format!("Pi GPUI {version} is downloaded")))
+                    .tooltip(Tooltip::text(t!("titlebar-downloaded", version = version)))
                     .on_click(cx.listener(|this, _, window, cx| this.restart_to_update(window, cx)))
                     .into_any_element(),
             ),
@@ -5009,9 +5245,9 @@ impl HubView {
             )
             .child(
                 Label::new(if no_workspaces {
-                    "Add a project folder to get started"
+                    t!("hub-empty-no-projects")
                 } else {
-                    "Pick a session on the left or start a new one"
+                    t!("hub-empty-no-session")
                 })
                 .color(Color::Muted),
             )
@@ -5019,7 +5255,7 @@ impl HubView {
                 h_flex()
                     .gap(px(8.))
                     .child(
-                        Button::new("placeholder-add-workspace", "Add project")
+                        Button::new("placeholder-add-workspace", t!("hub-add-project"))
                             .icon(IconName::Plus)
                             .style(ButtonStyle::Filled)
                             .size(ButtonSize::Medium)
@@ -5032,7 +5268,7 @@ impl HubView {
                 h_flex()
                     .gap(px(6.))
                     .child(
-                        Label::new("New session")
+                        Label::new(t!("chat-new-session"))
                             .size(LabelSize::Small)
                             .color(Color::Placeholder),
                     )
@@ -5090,7 +5326,7 @@ impl Render for HubView {
                 .child(
                     IconButton::new("dismiss-notice", IconName::Close)
                         .icon_size(IconSize::XSmall)
-                        .tooltip(Tooltip::text("Dismiss"))
+                        .tooltip(Tooltip::text(t!("titlebar-dismiss")))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.notice = None;
                             cx.notify();
@@ -5248,7 +5484,7 @@ fn render_window_controls(window: &Window) -> Option<AnyElement> {
             .when(controls.minimize, |this| {
                 this.child(
                     IconButton::new("window-minimize", IconName::Dash)
-                        .tooltip(Tooltip::text("Minimize"))
+                        .tooltip(Tooltip::text(t!("titlebar-minimize")))
                         .on_click(|_, window, _| window.minimize_window()),
                 )
             })
@@ -5263,16 +5499,16 @@ fn render_window_controls(window: &Window) -> Option<AnyElement> {
                         },
                     )
                     .tooltip(Tooltip::text(if maximized {
-                        "Restore"
+                        t!("titlebar-restore")
                     } else {
-                        "Maximize"
+                        t!("titlebar-maximize")
                     }))
                     .on_click(|_, window, _| window.zoom_window()),
                 )
             })
             .child(
                 IconButton::new("window-close", IconName::Close)
-                    .tooltip(Tooltip::text("Close"))
+                    .tooltip(Tooltip::text(t!("login-close")))
                     .on_click(|_, window, _| window.remove_window()),
             )
             .into_any_element(),

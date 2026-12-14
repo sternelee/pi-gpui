@@ -32,9 +32,12 @@ Write the commands, one per line, to a temporary file and rename it to `command`
 | Command | Effect |
 |---|---|
 | `key down space cmd-enter` | keystrokes, in gpui's notation |
+| `hold cmd` | modifier keys held from now on (`hold cmd-shift`); `hold` alone lets them go |
 | `type some text` | typed character by character |
 | `click 640 400` | press and release the left button |
 | `move 640 400` | move the pointer (hover) |
+| `drag 640 400 640 300` | press the left button at the first point, move to the second with it held, release |
+| `scroll 640 400 -200 0` | scroll at a point by `dx dy` points, like a trackpad: negative moves the content left or up |
 | `wait 500` | milliseconds |
 | `shot /tmp/window.png` | PNG of the window, one pixel per point. `shot /tmp/window.png 2x` saves full resolution |
 
@@ -60,5 +63,5 @@ that the app stopped drawing. Hold it awake for a run with
 ## Limits
 
 - The app draws a frame after every command, because macOS stops the display link of a hidden window. Animations between commands are not captured.
-- Clicks are plain left clicks: no drags, right clicks, scrolling or held modifiers.
+- Clicks and drags use the left button: no right clicks or held modifiers.
 - Native dialogs (the folder picker, confirmation prompts) are separate windows and are not in the picture.

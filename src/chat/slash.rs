@@ -14,9 +14,9 @@ pub(super) enum Source {
 }
 
 impl Source {
-    pub(super) fn label(self) -> &'static str {
+    pub(super) fn label(self) -> String {
         match self {
-            Source::App => "app",
+            Source::App => t!("slash-source-app"),
         }
     }
 }
@@ -28,7 +28,7 @@ pub(super) struct SlashCommand {
     pub description: SharedString,
     pub source: Source,
     /// Shown as a hint after the name, e.g. `[instructions]`.
-    pub arguments: Option<&'static str>,
+    pub arguments: Option<SharedString>,
     /// Keyboard shortcut for the same action, if any.
     pub keys: Option<&'static str>,
 }
@@ -36,8 +36,8 @@ pub(super) struct SlashCommand {
 /// The app's commands. Names follow pi's terminal UI.
 pub(super) fn builtin() -> Vec<SlashCommand> {
     let command = |name: &'static str,
-                   description: &'static str,
-                   arguments: Option<&'static str>,
+                   description: String,
+                   arguments: Option<SharedString>,
                    keys: Option<&'static str>| SlashCommand {
         name: name.into(),
         description: description.into(),
@@ -48,29 +48,29 @@ pub(super) fn builtin() -> Vec<SlashCommand> {
     vec![
         command(
             "compact",
-            "Summarize earlier history to free up context",
-            Some("[instructions]"),
+            t!("slash-compact"),
+            Some(t!("slash-arguments-instructions").into()),
             None,
         ),
         command(
             "tree",
-            "Browse the session tree and move to another point",
+            t!("slash-tree"),
             None,
             Some("⌘⇧T"),
         ),
         command(
             "fork",
-            "Fork a new session from one of your messages (opens the tree)",
+            t!("slash-fork"),
             None,
             None,
         ),
-        command("clone", "Copy this session into a new one", None, None),
-        command("model", "Switch the model", None, Some("⌘⇧M")),
-        command("new", "Start a new session", None, Some("⌘N")),
-        command("name", "Rename this session", Some("<name>"), None),
-        command("session", "Show session info, usage and cost", None, None),
-        command("copy", "Copy the last answer", None, None),
-        command("export", "Export the session to HTML", None, None),
+        command("clone", t!("slash-clone"), None, None),
+        command("model", t!("slash-model"), None, Some("⌘⇧M")),
+        command("new", t!("slash-new"), None, Some("⌘N")),
+        command("name", t!("slash-name"), Some(t!("slash-arguments-name").into()), None),
+        command("session", t!("slash-session"), None, None),
+        command("copy", t!("slash-copy"), None, None),
+        command("export", t!("slash-export"), None, None),
     ]
 }
 

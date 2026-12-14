@@ -9,13 +9,14 @@ cargo run [-- /path/to/project]
 cargo test && cargo clippy --all-targets
 ```
 
-You need pi 1.4 or newer and either a Mac with Xcode or Linux with the build libraries (`script/linux-deps.sh` installs them on Debian and Ubuntu). Rust is pinned in `rust-toolchain.toml`. Changes to shared code should keep both systems working: CI builds and tests the Linux app, and [docs/LINUX_VM.md](docs/LINUX_VM.md) sets up a Linux desktop VM on a Mac.
+The agent is linked into the app (octet, pinned in `Cargo.toml`), so there is nothing else to install to run it. You need Rust and either a Mac with Xcode, Linux with the build libraries (`script/linux-deps.sh` installs them on Debian and Ubuntu), or Windows with Visual Studio Build Tools (the C++ workload and the Windows SDK). Rust is pinned in `rust-toolchain.toml`. Changes to shared code should keep macOS, Linux and Windows working. CI builds and tests Linux and Windows; [docs/LINUX_VM.md](docs/LINUX_VM.md) sets up a Linux desktop VM on a Mac.
 
 ## Before you write code
 
-- Read [docs/APP_PRINCIPLES.md](docs/APP_PRINCIPLES.md) and [docs/GPUI_STYLE_GUIDE.md](docs/GPUI_STYLE_GUIDE.md). They explain how the app talks to pi and how views are built.
+- Read [docs/APP_PRINCIPLES.md](docs/APP_PRINCIPLES.md) and [docs/GPUI_STYLE_GUIDE.md](docs/GPUI_STYLE_GUIDE.md). They explain how the app talks to octet and how views are built.
 - For a bigger change, open an issue first so we agree on the approach.
 - Plugins don't need changes in the app. See [docs/PLUGINS.md](docs/PLUGINS.md) and the [examples](examples/plugins).
+- A text the user sees goes through `t!` and into the language files, and a translation is a text file anyone can fix. See [docs/LANGUAGES.md](docs/LANGUAGES.md).
 
 ## Pull requests
 

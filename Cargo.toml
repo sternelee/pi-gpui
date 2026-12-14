@@ -1,6 +1,10 @@
 [package]
 name = "pi-gpui"
-# The app's own version; supported pi versions are in src/pi.rs (MIN_PI, TESTED_PI).
+# The app's own version, on this fork's own release line: the upstream
+# generator's numbers are not adopted, since the same number means a different
+# build there (pi instead of octet). Upstream's 0.2.26 is merged in; the next
+# release from this repository is 0.2.19 of the octet app.
+# The octet the app links is pinned in [dependencies].
 version = "0.2.18"
 edition = "2024"
 license = "MIT"
@@ -33,12 +37,19 @@ pulldown-cmark = { version = "0.13.6", default-features = false }
 syntect = { version = "5.3.0", default-features = false, features = ["parsing", "regex-fancy"] }
 two-face = { version = "0.5.2", default-features = false, features = ["syntect-fancy"] }
 base64 = "0.23.1"
+# Interface texts in the user's language (src/i18n.rs): Fluent catalogs, the
+# plural rules of each language, and the system's language list.
+fluent-bundle = "0.16"
+unic-langid = "0.9"
+# Already comes with gpui.
+sys-locale = "0.3"
 # Already comes with gpui; session search (⌘⇧F).
 regex = "1"
 # Already comes with gpui; local time for message timestamps.
 libc = "0.2"
 # Already comes with gpui; decodes plugin view frames without the async asset cache.
-image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+# BMP and TIFF are what Windows and macOS screenshots put on the clipboard.
+image = { version = "0.25", default-features = false, features = ["bmp", "jpeg", "png", "tiff"] }
 # octet's engine, linked into this process (feature `octet`). Cargo fetches the
 # tag once; `Cargo.lock` pins the commit, so a new octet is a tag change.
 octet-agent = { git = "https://github.com/skaft-software/octet", tag = "v0.10.9" }
@@ -60,6 +71,26 @@ block = "0.1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui_platform = { package = "gpui-fast-platform", version = "0.1.19", features = ["wayland", "x11"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+# Already comes with gpui; the Win32 calls gpui does not wrap: the trash,
+# the clipboard's file list, process liveness, local time and ConPTY.
+windows = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_DataExchange",
+    "Win32_System_Ole",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+    "Win32_System_Time",
+    "Win32_UI_Shell",
+] }
+
+[target.'cfg(target_os = "windows")'.build-dependencies]
+# Puts the app icon and name into the .exe (build.rs).
+winresource = { version = "0.1", default-features = false }
 
 # Drives octet's agent loop with a local scripted provider.
 [[test]]

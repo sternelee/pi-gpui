@@ -167,10 +167,14 @@ pub(super) fn compaction_reserve(workspace: &Path, provider: &str, model: &str) 
 pub(super) fn format_until(duration: Duration) -> String {
     let minutes = duration.as_secs() / 60;
     match minutes {
-        0 => "under a minute".to_string(),
-        1..60 => format!("{minutes} min"),
-        60..1440 => format!("{} hr {} min", minutes / 60, minutes % 60),
-        _ => format!("{} d {} h", minutes / 1440, minutes / 60 % 24),
+        0 => t!("until-under-a-minute"),
+        1..60 => t!("until-minutes", minutes = minutes),
+        60..1440 => t!("until-hours", hours = minutes / 60, minutes = minutes % 60),
+        _ => t!(
+            "until-days",
+            days = minutes / 1440,
+            hours = minutes / 60 % 24
+        ),
     }
 }
 
@@ -192,10 +196,10 @@ pub(super) fn format_countdown(duration: Duration) -> String {
 /// "5-hour limit", "weekly limit".
 pub(super) fn limit_name(window_minutes: u64) -> String {
     match window_minutes {
-        10_080 => "weekly limit".to_string(),
-        1_440 => "daily limit".to_string(),
-        minutes if minutes % 60 == 0 => format!("{}-hour limit", minutes / 60),
-        minutes => format!("{minutes}-minute limit"),
+        10_080 => t!("limit-weekly"),
+        1_440 => t!("limit-daily"),
+        minutes if minutes % 60 == 0 => t!("limit-hours", hours = minutes / 60),
+        minutes => t!("limit-minutes", minutes = minutes),
     }
 }
 
@@ -267,7 +271,10 @@ mod tests {
             json!({ "compaction": { "enabled": false } }).to_string(),
         )
         .unwrap();
-        assert_eq!(compaction_reserve(&workspace, "a", "big"), None);
+        assert_eq!(
+            compaction_reserve(&workspace, "a", "big"),
+            None
+        );
         let _ = std::fs::remove_dir_all(&workspace);
     }
 }

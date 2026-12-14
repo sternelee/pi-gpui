@@ -443,7 +443,7 @@ impl ChatView {
                 .child(field)
         });
 
-        let hint = |keys: &'static str, text: &'static str| {
+        let hint = |keys: &'static str, text: String| {
             h_flex().gap(px(4.)).child(KeyHint::new(keys)).child(
                 Label::new(text)
                     .size(LabelSize::XSmall)
@@ -453,7 +453,7 @@ impl ChatView {
         let next_label: SharedString = if last {
             prompt.submit_label.clone()
         } else {
-            "Next".into()
+            t!("plugin-next").into()
         };
 
         v_flex()
@@ -533,7 +533,7 @@ impl ChatView {
                     .gap(px(6.))
                     .when(state.step > 0, |this| {
                         this.child(
-                            Button::new(("form-back", position), "Back")
+                            Button::new(("form-back", position), t!("plugin-back"))
                                 .size(ButtonSize::Medium)
                                 .on_click(cx.listener({
                                     let key = key.clone();
@@ -552,7 +552,7 @@ impl ChatView {
                             })),
                     )
                     .child(
-                        Button::new(("form-cancel", position), "Cancel")
+                        Button::new(("form-cancel", position), t!("plugin-cancel"))
                             .size(ButtonSize::Medium)
                             .on_click(cx.listener({
                                 let key = key.clone();
@@ -565,13 +565,24 @@ impl ChatView {
                             .flex_none()
                             .gap(px(6.))
                             .when(!question.options.is_empty(), |this| {
-                                this.child(hint("↑↓", "move")).child(hint(
+                                this.child(hint("↑↓", t!("plugin-key-move"))).child(hint(
                                     "Space",
-                                    if question.multiple { "toggle" } else { "pick" },
+                                    if question.multiple {
+                                        t!("plugin-key-toggle")
+                                    } else {
+                                        t!("plugin-key-pick")
+                                    },
                                 ))
                             })
-                            .child(hint("Enter", if last { "submit" } else { "next" }))
-                            .child(hint("Esc", "cancel")),
+                            .child(hint(
+                                "Enter",
+                                if last {
+                                    t!("plugin-key-submit")
+                                } else {
+                                    t!("plugin-key-next")
+                                },
+                            ))
+                            .child(hint("Esc", t!("plugin-key-cancel"))),
                     ),
             )
             .into_any_element()

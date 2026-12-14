@@ -57,13 +57,14 @@ impl Query {
             .build()
             .map(Some)
             .map_err(|error| match error {
+                // The parser's own words, in English: they name the mistake.
                 regex::Error::Syntax(message) => message
                     .lines()
                     .last()
                     .unwrap_or("invalid regular expression")
                     .trim_start_matches("error: ")
                     .to_string(),
-                _ => "the regular expression is too big".to_string(),
+                _ => t!("search-regex-too-big"),
             })
     }
 }
@@ -255,7 +256,7 @@ fn search_file(
         .or(first_user_text)
         .map(|title| sessions::one_line(&title, TITLE_MAX_CHARS))
         .filter(|title| !title.is_empty())
-        .unwrap_or_else(|| "Untitled session".to_string());
+        .unwrap_or_else(|| t!("search-untitled-session"));
     Some(SessionHits {
         workspace: workspace.to_path_buf(),
         path: path.to_path_buf(),

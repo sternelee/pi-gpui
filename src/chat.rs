@@ -282,10 +282,11 @@ enum MessageAuthor {
 }
 
 impl MessageAuthor {
-    fn heading(self) -> &'static str {
+    fn heading(self) -> String {
         match self {
-            Self::User => "You",
-            Self::Agent => "octet",
+            Self::User => t!("chat-tree-you"),
+            // The agent's own name, as the backend spells it.
+            Self::Agent => crate::backend::name().to_string(),
         }
     }
 }
@@ -303,7 +304,7 @@ fn join_transcript(messages: impl Iterator<Item = (MessageAuthor, String)>) -> S
         if !out.is_empty() {
             out.push_str("\n\n");
         }
-        out.push_str(author.heading());
+        out.push_str(&author.heading());
         out.push_str(":\n");
         out.push_str(text);
     }
@@ -842,7 +843,7 @@ impl ChatView {
             let is_current = self.session_file.as_deref() == Some(link.file.as_path());
             let openable = target.is_some() && !is_current;
             let tooltip_text = if is_current {
-                "This is the session you're in".to_string()
+                t!("chat-link-current").to_string()
             } else {
                 tooltip_text
             };
@@ -959,7 +960,7 @@ impl ChatView {
                 }
                 _ => None,
             })
-            .unwrap_or_else(|| "New session".to_string())
+            .unwrap_or_else(|| t!("chat-new-session").to_string())
     }
 
     /// Restarts the agent on the same session, so it picks up updated
@@ -1521,7 +1522,7 @@ impl ChatView {
                 self.finish_streaming(changed);
                 self.request_stats();
                 if record["aborted"].as_bool() == Some(true) {
-                    self.push_notice(Tone::Warning, "Run stopped.".into());
+                    self.push_notice(Tone::Warning, t!("chat-run-stopped").into());
                 }
             }
             "message_start" if record["message"]["role"] == "assistant" => {
@@ -1663,8 +1664,7 @@ impl ChatView {
                 Tone::Error,
                 record["finalError"]
                     .as_str()
-                    .unwrap_or("Retries did not help")
-                    .to_string(),
+                    .map_or_else(|| t!("chat-retries-did-not-help"), str::to_string),
             ),
             "compaction_start" => {
                 self.compacting = true;
@@ -1690,8 +1690,7 @@ impl ChatView {
                     SummaryState::Failed(
                         record["errorMessage"]
                             .as_str()
-                            .unwrap_or("Compaction failed")
-                            .to_string(),
+                            .map_or_else(|| t!("chat-compaction-failed"), str::to_string),
                     )
                 };
                 if let Some(index) = self.finish_summary(state, &record["result"]) {
@@ -1717,7 +1716,7 @@ impl ChatView {
         }
         let command = record["command"].as_str().unwrap_or("?");
         // Only "started" leads to agent_start; anything else ends the wait here.
-        if command == "prompt" && record["data"]["disposition"] != "started" {
+        if command == t!("slash-source-prompt") && record["data"]["disposition"] != "started" {
             self.pending_prompt = false;
         }
         if command == "set_model" {
@@ -1843,38 +1842,43 @@ impl ChatView {
                     data["contextUsage"]["tokens"].as_u64(),
                     data["contextUsage"]["contextWindow"].as_u64(),
                 ) {
-                    (Some(tokens), Some(window)) => format!(
-                        "Context: {} of {} ({}%).",
-                        format_tokens(tokens),
-                        format_tokens(window),
-                        data["contextUsage"]["percent"]
+                    (Some(tokens), Some(window)) => t!(
+                        "chat-info-context",
+                        tokens = format_tokens(tokens),
+                        window = format_tokens(window),
+                        percent = data["contextUsage"]["percent"]
                             .as_f64()
                             .unwrap_or_default()
                             .round()
                     ),
-                    _ => "Context: unknown until the next answer.".to_string(),
+                    _ => t!("chat-info-context-unknown").to_string(),
                 };
                 self.push_notice(
                     Tone::Info,
-                    format!(
-                        "Session: {}\nMessages: {} from you, {} answers, {} tool calls.\nTokens: {} in, {} out, {} cache read.\nCost: ${:.2}.\n{context}",
-                        data["sessionFile"].as_str().unwrap_or("not saved yet"),
-                        data["userMessages"],
-                        data["assistantMessages"],
-                        data["toolCalls"],
-                        format_tokens(data["tokens"]["input"].as_u64().unwrap_or_default()),
-                        format_tokens(data["tokens"]["output"].as_u64().unwrap_or_default()),
-                        format_tokens(data["tokens"]["cacheRead"].as_u64().unwrap_or_default()),
-                        data["cost"].as_f64().unwrap_or_default(),
+                    t!(
+                        "chat-info",
+                        file = data["sessionFile"]
+                            .as_str()
+                            .map_or_else(|| t!("chat-info-not-saved"), str::to_string),
+                        from_you = data["userMessages"],
+                        answers = data["assistantMessages"],
+                        tool_calls = data["toolCalls"],
+                        input = format_tokens(data["tokens"]["input"].as_u64().unwrap_or_default()),
+                        output =
+                            format_tokens(data["tokens"]["output"].as_u64().unwrap_or_default()),
+                        cache_read =
+                            format_tokens(data["tokens"]["cacheRead"].as_u64().unwrap_or_default()),
+                        cost = format!("{:.2}", data["cost"].as_f64().unwrap_or_default()),
+                        context = context
                     ),
                 );
             }
             "get_last_assistant_text" => match data["text"].as_str() {
                 Some(text) if !text.is_empty() => {
                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.to_string()));
-                    self.push_notice(Tone::Info, "Copied the last answer.".to_string());
+                    self.push_notice(Tone::Info, t!("chat-copied-the-last-answer").to_string());
                 }
-                _ => self.push_notice(Tone::Info, "There is no answer to copy yet.".to_string()),
+                _ => self.push_notice(Tone::Info, t!("chat-nothing-to-copy").to_string()),
             },
             "export_html" => {
                 if let Some(path) = data["path"].as_str() {
@@ -2065,7 +2069,7 @@ impl ChatView {
             "model" => self.toggle_model_picker(&ToggleModelPicker, window, cx),
             "new" => cx.emit(ChatEvent::NewSession),
             "name" if arguments.is_empty() => {
-                self.push_notice(Tone::Info, "Usage: /name <new session name>".to_string())
+                self.push_notice(Tone::Info, t!("chat-name-usage").to_string())
             }
             "name" => self.rename(arguments),
             "session" => {
@@ -2150,7 +2154,8 @@ impl ChatView {
         }
     }
 
-    /// What the running agent is called in a notice: octet or pi.
+    /// What the running agent is called in a notice: octet or pi. Both are
+    /// the agents' own names, so they are not translated.
     fn backend_name(&self) -> &'static str {
         if matches!(self.connection, Connection::Octet(_)) {
             "octet"
@@ -2422,7 +2427,7 @@ impl ChatView {
         if !self.can_fork() {
             self.push_notice(
                 Tone::Info,
-                "Wait until pi is idle, then move in the tree.".to_string(),
+                t!("chat-wait-to-move").to_string(),
             );
         } else {
             let mut message = format!("/navigate {}", line.id);
@@ -2555,7 +2560,7 @@ impl ChatView {
         let Some(entry) = entry else {
             self.push_notice(
                 Tone::Error,
-                "Could not fork: pi does not list this message as a fork point.".to_string(),
+                t!("chat-fork-not-a-point").to_string(),
             );
             return;
         };
@@ -2574,7 +2579,7 @@ impl ChatView {
         if data["cancelled"].as_bool() == Some(true) {
             self.push_notice(
                 Tone::Warning,
-                "An extension cancelled the fork.".to_string(),
+                t!("chat-fork-cancelled").to_string(),
             );
             return;
         }
@@ -2634,7 +2639,7 @@ impl ChatView {
         {
             return;
         }
-        let filter = cx.new(|cx| TextInput::single_line("Search models…", cx));
+        let filter = cx.new(|cx| TextInput::single_line(t!("chat-search-models"), cx));
         let filter_subscription = cx.observe(&filter, |this, _, cx| {
             if let Some(picker) = &mut this.model_picker {
                 picker.highlighted = 0;
@@ -3003,22 +3008,22 @@ impl ChatView {
     /// What pi is doing right now, shown above the composer.
     fn activity(&self) -> Option<String> {
         if self.forking.is_some() {
-            return Some("Forking…".to_string());
+            return Some(t!("chat-status-forking").to_string());
         }
         if self.navigating.is_some() {
-            return Some("Moving in the session tree…".to_string());
+            return Some(t!("chat-status-moving").to_string());
         }
         if self.compacting {
-            return Some("Compacting context…".to_string());
+            return Some(t!("chat-status-compacting").to_string());
         }
         if self.loading_history {
-            return Some("Loading history…".to_string());
+            return Some(t!("chat-status-loading").to_string());
         }
         if !self.running {
-            return self.pending_prompt.then(|| "Sending…".to_string());
+            return self.pending_prompt.then(|| t!("chat-status-sending").to_string());
         }
         if self.dialog.is_some() {
-            return Some("Waiting for your answer…".to_string());
+            return Some(t!("chat-status-waiting").to_string());
         }
         let running_tool = self.rows.iter().rev().take(64).find_map(|row| match row {
             Row::Tool {
@@ -3033,13 +3038,13 @@ impl ChatView {
         }
         let streaming = self.active_assistant.and_then(|index| self.rows.get(index));
         Some(match streaming {
-            Some(Row::Assistant { text, .. }) if !text.is_empty() => "Writing…".to_string(),
+            Some(Row::Assistant { text, .. }) if !text.is_empty() => t!("chat-status-writing").to_string(),
             Some(Row::Assistant { thinking, .. })
                 if thinking.iter().any(|block| !block.is_empty()) =>
             {
-                "Thinking…".to_string()
+                t!("chat-status-thinking").to_string()
             }
-            _ => "Working…".to_string(),
+            _ => t!("chat-status-working").to_string(),
         })
     }
 
@@ -3047,7 +3052,7 @@ impl ChatView {
         match (&self.model, &self.thinking_level) {
             (Some(model), Some(level)) => format!("{} · {level}", model.name),
             (Some(model), None) => model.name.to_string(),
-            _ => "Model".to_string(),
+            _ => t!("chat-model").to_string(),
         }
     }
 
@@ -3093,9 +3098,9 @@ impl ChatView {
                                 Button::new(
                                     "restart-pi",
                                     if octet_backend() {
-                                        "Restart octet"
+                                        t!("chat-restart-octet")
                                     } else {
-                                        "Restart pi"
+                                        t!("chat-restart-pi")
                                     },
                                 )
                                 .icon(IconName::Refresh)
@@ -3155,7 +3160,7 @@ impl ChatView {
                                     .color(Color::Accent),
                             )
                             .child(
-                                Label::new("Steering message")
+                                Label::new(t!("chat-steering-message"))
                                     .size(LabelSize::XSmall)
                                     .color(Color::Accent),
                             ),
@@ -3269,7 +3274,7 @@ impl ChatView {
                         IconButton::new(("tool-log", index), IconName::Terminal)
                             .size(ButtonSize::Compact)
                             .icon_size(IconSize::XSmall)
-                            .tooltip(Tooltip::text(if running { "Live log" } else { "Full log" }))
+                            .tooltip(Tooltip::text(if running { t!("chat-live-log") } else { t!("chat-full-log") }))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.open_log(index, window, cx)
                             }))
@@ -3375,10 +3380,10 @@ impl ChatView {
                 expanded,
             } => {
                 let headline = match (kind, state) {
-                    (SummaryKind::Branch, _) => "Summary of the branch you left".to_string(),
-                    (_, SummaryState::Running) => "Compacting context…".to_string(),
-                    (_, SummaryState::Done) => "Context compacted".to_string(),
-                    (_, SummaryState::Aborted) => "Compaction stopped".to_string(),
+                    (SummaryKind::Branch, _) => t!("chat-summary-branch").to_string(),
+                    (_, SummaryState::Running) => t!("chat-status-compacting").to_string(),
+                    (_, SummaryState::Done) => t!("chat-context-compacted").to_string(),
+                    (_, SummaryState::Aborted) => t!("chat-summary-stopped").to_string(),
                     (_, SummaryState::Failed(error)) => {
                         let reason = error.strip_prefix("Compaction failed: ").unwrap_or(error);
                         format!("Compaction failed: {reason}")
@@ -3606,9 +3611,9 @@ impl ChatView {
             _ => None,
         };
         let fork_tooltip = if matches!(row, Row::User { .. }) {
-            "Fork from this message"
+            t!("chat-fork-from-this-message")
         } else {
-            "Fork after this turn"
+            t!("chat-fork-after-this-turn")
         };
         div()
             .id(("row", index))
@@ -3922,14 +3927,14 @@ impl ChatView {
                 .px(px(10.))
                 .py(px(10.))
                 .child(Spinner::new().size(IconSize::XSmall))
-                .child(LoadingLabel::new("Loading models…").size(LabelSize::Small))
+                .child(LoadingLabel::new(t!("chat-loading-models")).size(LabelSize::Small))
                 .into_any_element()
         } else if rows.is_empty() {
             div()
                 .px(px(10.))
                 .py(px(10.))
                 .child(
-                    Label::new("No models match")
+                    Label::new(t!("chat-no-models-match"))
                         .size(LabelSize::Small)
                         .color(Color::Placeholder),
                 )
@@ -3986,7 +3991,7 @@ impl ChatView {
                         .border_color(colors.border_variant)
                         .child(
                             div().mr(px(4.)).child(
-                                Label::new("Thinking")
+                                Label::new(t!("chat-thinking-level"))
                                     .size(LabelSize::XSmall)
                                     .color(Color::Muted),
                             ),
@@ -4079,7 +4084,7 @@ impl ChatView {
                     .border_t_1()
                     .border_color(colors.border_variant)
                     .child(
-                        Button::new("sign-in-cancel", "Cancel")
+                        Button::new("sign-in-cancel", t!("login-cancel"))
                             .size(ButtonSize::Compact)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.back_to_models(window, cx)
@@ -4115,7 +4120,7 @@ impl ChatView {
             .on_click(cx.listener(|this, _, window, cx| {
                 this.toggle_model_picker(&ToggleModelPicker, window, cx)
             }))
-            .tooltip(Tooltip::with_keys("Change model", "⌘⇧M"))
+            .tooltip(Tooltip::with_keys(t!("chat-change-model"), "⌘⇧M"))
             .when(self.switching_model, |this| {
                 this.child(Spinner::new().size(IconSize::XSmall).color(Color::Accent))
             })
@@ -4241,7 +4246,7 @@ impl ChatView {
                     h_flex()
                         .gap(px(4.))
                         .child(
-                            Label::new("to stop")
+                            Label::new(t!("chat-to-stop"))
                                 .size(LabelSize::XSmall)
                                 .color(Color::Placeholder),
                         )
@@ -4250,9 +4255,9 @@ impl ChatView {
             });
 
         let send_tooltip = if self.running {
-            "Steer the run"
+            t!("chat-steer-the-run")
         } else {
-            "Send"
+            t!("login-send")
         };
         let plugin_buttons: Vec<AnyElement> = {
             let registry = self.plugins.read(cx);
@@ -4294,12 +4299,12 @@ impl ChatView {
                         .style(ButtonStyle::Tinted(TintColor::Error))
                         .size(ButtonSize::Medium)
                         .icon_size(IconSize::XSmall)
-                        .tooltip(Tooltip::with_keys("Stop", "Esc"))
+                        .tooltip(Tooltip::with_keys(t!("chat-stop"), "Esc"))
                         .on_click(cx.listener(|this, _, _, cx| this.request_abort(cx))),
                 )
             })
             .child(
-                IconButton::new("send", IconName::ArrowUp)
+                IconButton::new(t!("dialog-key-send"), IconName::ArrowUp)
                     .style(if has_text && ready {
                         ButtonStyle::Tinted(TintColor::Accent)
                     } else {
@@ -4378,7 +4383,7 @@ impl ChatView {
                                                     .disabled(!self.can_compact())
                                                     .loading(self.compacting)
                                                     .tooltip(Tooltip::with_keys(
-                                                        "Compact context",
+                                                        t!("chat-compact-context"),
                                                         "⌘⇧C",
                                                     ))
                                                     .on_click(cx.listener(
@@ -4427,7 +4432,7 @@ impl Render for ChatView {
                     .items_center()
                     .gap(px(10.))
                     .child(Spinner::new().size(IconSize::Large).color(Color::Muted))
-                    .child(LoadingLabel::new("Loading session history…")),
+                    .child(LoadingLabel::new(t!("chat-loading-session-history"))),
                 Connection::Octet(_) => v_flex()
                     .items_center()
                     .gap(px(8.))
@@ -4436,12 +4441,12 @@ impl Render for ChatView {
                             .size(IconSize::Large)
                             .color(Color::Placeholder),
                     )
-                    .child(Label::new("Ready").color(Color::Muted))
+                    .child(Label::new(t!("login-ready")).color(Color::Muted))
                     .child(
                         Label::new(if octet_backend() {
-                            "Describe a task below. Enter sends it to octet."
+                            t!("chat-empty-hint-octet")
                         } else {
-                            "Describe a task below. Enter sends it to pi."
+                            t!("chat-empty-hint")
                         })
                         .size(LabelSize::Small)
                         .color(Color::Placeholder),
@@ -4893,7 +4898,7 @@ fn stop_error(message: &Value) -> Option<String> {
                 .unwrap_or("Provider error")
                 .to_string(),
         ),
-        Some("aborted") => Some("Response interrupted.".to_string()),
+        Some("aborted") => Some(t!("chat-response-interrupted").to_string()),
         _ => None,
     }
 }

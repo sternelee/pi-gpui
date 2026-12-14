@@ -1,5 +1,5 @@
 //! Platform pieces gpui 0.2.2 does not provide: AppKit calls on macOS, the
-//! freedesktop equivalents on Linux.
+//! freedesktop equivalents on Linux, and Win32 calls on Windows.
 
 // `objc` 0.2 macros probe a `cargo-clippy` feature that modern rustc flags.
 #![allow(unexpected_cfgs)]
@@ -44,10 +44,17 @@ pub fn start_window_drag(window: &Window) {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+/// Linux: ask the compositor to move the window.
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub fn start_window_drag(window: &Window) {
     window.start_window_move();
 }
+
+/// Windows: nothing to start. The title bar is a drag area for gpui's hit
+/// test (`WindowControlArea::Drag`), so the system moves the window itself,
+/// as it does for a native title bar.
+#[cfg(target_os = "windows")]
+pub fn start_window_drag(_window: &Window) {}
 
 /// Tells macOS whether the app looks dark or light, so system-drawn parts
 /// (traffic lights, menus, scroll bars, permission sheets) and other apps
@@ -111,7 +118,7 @@ pub fn move_to_trash(path: &std::path::Path) -> Result<(), String> {
             return Ok(());
         }
         if error.is_null() {
-            return Err("the file could not be moved to the Trash".to_string());
+            return Err(t!("trash-failed"));
         }
         let description: *mut Object = msg_send![error, localizedDescription];
         let utf8: *const std::os::raw::c_char = msg_send![description, UTF8String];
@@ -121,10 +128,40 @@ pub fn move_to_trash(path: &std::path::Path) -> Result<(), String> {
     }
 }
 
+/// Windows: the Recycle Bin, through the .NET API that knows about it.
+#[cfg(target_os = "windows")]
+pub fn move_to_trash(path: &std::path::Path) -> Result<(), String> {
+    use std::os::windows::process::CommandExt as _;
+    use std::process::Command;
+
+    // delete_file wants single quotes; PowerShell escapes them by doubling.
+    let escaped = path.display().to_string().replace('\'', "''");
+    let script = format!(
+        "Add-Type -AssemblyName Microsoft.VisualBasic; \
+         [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile('{escaped}', \
+         'OnlyErrorDialogs', 'SendToRecycleBin')"
+    );
+    let output = Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|error| error.to_string())?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        let message = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        Err(if message.is_empty() {
+            t!("trash-failed-recycle-bin")
+        } else {
+            message
+        })
+    }
+}
+
 /// `gio trash` (GLib, on GNOME and most other desktops), then `kioclient`
 /// (KDE), then `trash-put` (trash-cli). Never deletes for good: without any of
 /// them the file stays where it is.
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 pub fn move_to_trash(path: &std::path::Path) -> Result<(), String> {
     use std::process::Command;
 
@@ -144,7 +181,7 @@ pub fn move_to_trash(path: &std::path::Path) -> Result<(), String> {
             Ok(output) => {
                 let message = String::from_utf8_lossy(&output.stderr).trim().to_string();
                 return Err(if message.is_empty() {
-                    "the file could not be moved to the Trash".to_string()
+                    t!("trash-failed")
                 } else {
                     message
                 });
@@ -152,15 +189,22 @@ pub fn move_to_trash(path: &std::path::Path) -> Result<(), String> {
             Err(_) => continue,
         }
     }
-    Err("no trash tool found (install gio, kioclient or trash-cli)".to_string())
+    Err(t!("trash-no-tool"))
 }
 
-/// Shows the file in Finder, or in the file manager on Linux.
+/// Shows the file in Finder, Explorer or the Linux file manager.
 pub fn reveal_in_file_manager(path: &std::path::Path) {
     use std::process::Command;
 
     let result = if cfg!(target_os = "macos") {
         Command::new("open").arg("-R").arg(path).spawn().map(drop)
+    } else if cfg!(target_os = "windows") {
+        // `/select,<path>` opens the folder with the file selected; Explorer
+        // treats a folder as "open it".
+        Command::new("explorer")
+            .arg(format!("/select,{}", path.display()))
+            .spawn()
+            .map(drop)
     } else {
         // The freedesktop FileManager1 interface selects the file (Nautilus,
         // Dolphin, Nemo, Thunar…); otherwise just open its folder.
@@ -205,11 +249,22 @@ pub fn open_in_editor(path: &std::path::Path) {
             command.arg("-t");
         }
         command.arg(path).spawn().map(drop)
+    } else if cfg!(target_os = "windows") {
+        match crate::platform::find_executable("zed") {
+            Some(zed) => Command::new(zed).arg(path).spawn().map(drop),
+            // `start` (a cmd built-in) opens the file with its associated app.
+            None => {
+                let mut command = Command::new("cmd");
+                command.args(["/C", "start", ""]).arg(path);
+                hide_console(&mut command);
+                command.spawn().map(drop)
+            }
+        }
     } else {
         // Zed's CLI is `zed`, or `zeditor` in some distributions' packages.
         match ["zed", "zeditor"]
             .into_iter()
-            .find(|program| on_path(program))
+            .find(|program| crate::platform::find_executable(program).is_some())
         {
             Some(zed) => Command::new(zed).arg(path).spawn().map(drop),
             None => Command::new("xdg-open").arg(path).spawn().map(drop),
@@ -220,25 +275,43 @@ pub fn open_in_editor(path: &std::path::Path) {
     }
 }
 
-fn on_path(program: &str) -> bool {
-    std::env::var_os("PATH").is_some_and(|paths| {
-        std::env::split_paths(&paths).any(|directory| directory.join(program).is_file())
-    })
-}
-
 /// `file://` URI with the bytes that need it percent-encoded.
+#[cfg(not(target_os = "windows"))]
 fn file_uri(path: &std::path::Path) -> String {
     use std::os::unix::ffi::OsStrExt as _;
 
     let mut uri = String::from("file://");
-    for &byte in path.as_os_str().as_bytes() {
-        if byte.is_ascii_alphanumeric() || b"/-._~".contains(&byte) {
+    push_percent_encoded(&mut uri, path.as_os_str().as_bytes(), b"/-._~");
+    uri
+}
+
+/// `C:\Users\me\my app` → `file:///C:/Users/me/my%20app`.
+#[cfg(target_os = "windows")]
+fn file_uri(path: &std::path::Path) -> String {
+    let text = path.to_string_lossy();
+    // `canonicalize` returns `\\?\C:\…`; the prefix is not part of the path.
+    let text = text.strip_prefix(r"\\?\").unwrap_or(&text);
+    let text = text.replace('\\', "/");
+    if let Some(unc) = text.strip_prefix("//") {
+        // `\\server\share\file` → `file://server/share/file`.
+        let mut uri = String::from("file://");
+        push_percent_encoded(&mut uri, unc.as_bytes(), b"/-._~");
+        uri
+    } else {
+        let mut uri = String::from("file:///");
+        push_percent_encoded(&mut uri, text.trim_start_matches('/').as_bytes(), b"/-._~:");
+        uri
+    }
+}
+
+fn push_percent_encoded(uri: &mut String, bytes: &[u8], safe: &[u8]) {
+    for &byte in bytes {
+        if byte.is_ascii_alphanumeric() || safe.contains(&byte) {
             uri.push(byte as char);
         } else {
             uri.push_str(&format!("%{byte:02X}"));
         }
     }
-    uri
 }
 
 /// Files copied in Finder (file URLs on the general pasteboard).
@@ -289,9 +362,151 @@ pub fn clipboard_file_paths() -> Vec<std::path::PathBuf> {
     paths
 }
 
-#[cfg(not(target_os = "macos"))]
+/// Files copied in Explorer (a `CF_HDROP` on the clipboard).
+#[cfg(target_os = "windows")]
+pub fn clipboard_file_paths() -> Vec<std::path::PathBuf> {
+    use windows::Win32::System::DataExchange::{
+        CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
+    };
+    use windows::Win32::System::Ole::CF_HDROP;
+    use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
+
+    // `DragQueryFileW` asks for the count with this index.
+    const FILES_COUNT: u32 = 0xFFFF_FFFF;
+    let mut paths = Vec::new();
+    // SAFETY: standard clipboard API. The clipboard is closed on every path,
+    // and the returned handles are only read while it stays open.
+    unsafe {
+        if OpenClipboard(None).is_err() {
+            return paths;
+        }
+        if IsClipboardFormatAvailable(CF_HDROP.0 as u32).is_ok()
+            && let Ok(data) = GetClipboardData(CF_HDROP.0 as u32)
+        {
+            let hdrop = HDROP(data.0);
+            for index in 0..DragQueryFileW(hdrop, FILES_COUNT, None) {
+                let length = DragQueryFileW(hdrop, index, None) as usize;
+                let mut buffer = vec![0u16; length + 1];
+                if DragQueryFileW(hdrop, index, Some(&mut buffer)) == 0 {
+                    continue;
+                }
+                buffer.truncate(length);
+                paths.push(std::path::PathBuf::from(String::from_utf16_lossy(&buffer)));
+            }
+        }
+        let _ = CloseClipboard();
+    }
+    paths
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
 pub fn clipboard_file_paths() -> Vec<std::path::PathBuf> {
     Vec::new()
+}
+
+/// A timestamp as the local clock shows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LocalTime {
+    pub year: i32,
+    /// 1–12.
+    pub month: u32,
+    pub day: u32,
+    pub hour: u32,
+    pub minute: u32,
+    pub second: u32,
+}
+
+#[cfg(unix)]
+pub fn local_time(ms: i64) -> LocalTime {
+    let seconds = (ms / 1000) as libc::time_t;
+    // SAFETY: localtime_r only writes into the struct we pass.
+    let tm = unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&seconds, &mut tm);
+        tm
+    };
+    LocalTime {
+        year: 1900 + tm.tm_year,
+        month: (tm.tm_mon + 1).clamp(1, 12) as u32,
+        day: tm.tm_mday.clamp(1, 31) as u32,
+        hour: tm.tm_hour.clamp(0, 23) as u32,
+        minute: tm.tm_min.clamp(0, 59) as u32,
+        second: tm.tm_sec.clamp(0, 60) as u32,
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub fn local_time(ms: i64) -> LocalTime {
+    use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
+    use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
+
+    // FILETIME counts 100 ns ticks since 1601; Unix time counts seconds since 1970.
+    const UNIX_EPOCH_TICKS: i128 = 116_444_736_000_000_000;
+    let ticks = (ms.max(0) as i128 * 10_000 + UNIX_EPOCH_TICKS).min(u64::MAX as i128) as u64;
+    let file_time = FILETIME {
+        dwLowDateTime: ticks as u32,
+        dwHighDateTime: (ticks >> 32) as u32,
+    };
+    let mut utc: SYSTEMTIME = unsafe { std::mem::zeroed() };
+    let mut local: SYSTEMTIME = unsafe { std::mem::zeroed() };
+    // SAFETY: both calls only write into SYSTEMTIME values we own; passing no
+    // time zone means the current one, with its daylight saving rule.
+    let converted = unsafe {
+        FileTimeToSystemTime(&file_time, &mut utc).is_ok()
+            && SystemTimeToTzSpecificLocalTime(None, &utc, &mut local).is_ok()
+    };
+    if !converted {
+        return LocalTime {
+            year: 1970,
+            month: 1,
+            day: 1,
+            hour: 0,
+            minute: 0,
+            second: 0,
+        };
+    }
+    LocalTime {
+        year: local.wYear as i32,
+        month: local.wMonth as u32,
+        day: local.wDay as u32,
+        hour: local.wHour as u32,
+        minute: local.wMinute as u32,
+        second: local.wSecond as u32,
+    }
+}
+
+#[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Keeps a console window from appearing when a GUI app starts a console
+/// program. On other systems there is nothing to hide.
+pub fn hide_console(command: &mut std::process::Command) {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt as _;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = command;
+    }
+}
+
+/// Stops a child and, on Windows, the processes it started. `cmd /c pi.cmd`
+/// leaves node as a grandchild, which a plain `kill` would keep running.
+pub fn kill_process_tree(child: &mut std::process::Child) -> std::io::Result<()> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::process::Command;
+
+        let mut command = Command::new("taskkill");
+        command.args(["/PID", &child.id().to_string(), "/T", "/F"]);
+        hide_console(&mut command);
+        if command.status().is_ok_and(|status| status.success()) {
+            return Ok(());
+        }
+    }
+    child.kill()
 }
 
 /// Asks for one or more folders with the system open panel.
@@ -303,14 +518,18 @@ pub fn clipboard_file_paths() -> Vec<std::path::PathBuf> {
 ///
 /// Must not be polled while gpui is mid-update: call it from a spawned task.
 #[cfg(target_os = "macos")]
-pub async fn pick_folders(prompt: &str) -> Result<Option<Vec<std::path::PathBuf>>, String> {
-    pick(prompt, Choice::Folders).await
+pub async fn pick_folders(
+    prompt: impl Into<String> + 'static,
+) -> Result<Option<Vec<std::path::PathBuf>>, String> {
+    pick(prompt.into(), Choice::Folders).await
 }
 
 /// The same panel, choosing one file instead: a release archive to install.
 #[cfg(target_os = "macos")]
-pub async fn pick_file(prompt: &str) -> Result<Option<Vec<std::path::PathBuf>>, String> {
-    pick(prompt, Choice::OneFile).await
+pub async fn pick_file(
+    prompt: impl Into<String> + 'static,
+) -> Result<Option<Vec<std::path::PathBuf>>, String> {
+    pick(prompt.into(), Choice::OneFile).await
 }
 
 /// What the panel accepts.
@@ -323,7 +542,7 @@ enum Choice {
 }
 
 #[cfg(target_os = "macos")]
-async fn pick(prompt: &str, choice: Choice) -> Result<Option<Vec<std::path::PathBuf>>, String> {
+async fn pick(prompt: String, choice: Choice) -> Result<Option<Vec<std::path::PathBuf>>, String> {
     use std::cell::{Cell, RefCell};
     use std::ffi::{CStr, CString};
 
@@ -603,6 +822,36 @@ pub fn import_from_login_shell(names: &[String]) {
     }
 }
 
+/// `path` with its symlinks resolved, written the way the rest of the system
+/// writes it. On Windows `canonicalize` answers in the verbatim form,
+/// `\\?\C:\Users\me`: pi names its session folders after the plain path,
+/// and `cmd.exe` cannot work in a verbatim one.
+pub fn canonical(path: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
+    path.canonicalize()
+        .map(|path| without_verbatim_prefix(&path))
+}
+
+/// The path without Windows' verbatim prefix; any other path, and every path
+/// on other systems, comes back as it is. Also for paths saved by versions
+/// that kept the prefix.
+pub fn without_verbatim_prefix(path: &std::path::Path) -> std::path::PathBuf {
+    #[cfg(target_os = "windows")]
+    if let Some(plain) = path.to_str().and_then(strip_verbatim) {
+        return std::path::PathBuf::from(plain);
+    }
+    path.to_path_buf()
+}
+
+/// `\\?\C:\Users\me` → `C:\Users\me`, `\\?\UNC\server\share` → `\\server\share`.
+#[cfg(any(target_os = "windows", test))]
+fn strip_verbatim(text: &str) -> Option<String> {
+    let rest = text.strip_prefix(r"\\?\")?;
+    Some(match rest.strip_prefix(r"UNC\") {
+        Some(share) => format!(r"\\{share}"),
+        None => rest.to_string(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -662,5 +911,28 @@ mod tests {
         let path = child_path(Path::new("/pi/bin/pi"), Some(OsStr::new("/usr/bin")), None);
         assert_eq!(path, OsString::from("/pi/bin:/usr/bin"));
     }
-}
 
+    #[test]
+    fn the_verbatim_prefix_comes_off_a_windows_path() {
+        assert_eq!(
+            strip_verbatim(r"\\?\C:\Users\JC").as_deref(),
+            Some(r"C:\Users\JC")
+        );
+        assert_eq!(
+            strip_verbatim(r"\\?\UNC\server\share\project").as_deref(),
+            Some(r"\\server\share\project")
+        );
+        assert_eq!(strip_verbatim(r"C:\Users\JC"), None);
+        assert_eq!(strip_verbatim(r"\\server\share"), None);
+        assert_eq!(strip_verbatim("/Users/me"), None);
+    }
+
+    /// The folder pi keeps a project's sessions in is named after this path.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn a_canonical_path_is_a_plain_one() {
+        let path = canonical(&std::env::temp_dir()).unwrap();
+        assert!(!path.to_string_lossy().starts_with(r"\\?\"), "{path:?}");
+        assert!(path.is_dir());
+    }
+}

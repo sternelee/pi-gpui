@@ -7,6 +7,7 @@ use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
+#[cfg(not(target_os = "windows"))]
 use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime};
 
@@ -180,7 +181,7 @@ fn read_title(path: &Path, workspace: &Path) -> Option<String> {
         }
     }
 
-    let title = session_name.or(first_user_text)?;
+    let title = session_name.or(first_user_text.map(|text| typed_text(&text)))?;
     Some(one_line(
         &crate::attachments::display_text(&title),
         TITLE_MAX_CHARS,
@@ -213,11 +214,11 @@ pub fn foreign_lease_holder(session: &Path) -> Option<String> {
     Some(
         lease["surface"]
             .as_str()
-            .unwrap_or("another app")
-            .to_string(),
+            .map_or_else(|| t!("hub-another-app"), str::to_string),
     )
 }
 
+#[cfg(not(target_os = "windows"))]
 fn process_is_alive(pid: u64) -> bool {
     Command::new("kill")
         .args(["-0", &pid.to_string()])
@@ -225,6 +226,27 @@ fn process_is_alive(pid: u64) -> bool {
         .stderr(Stdio::null())
         .status()
         .is_ok_and(|status| status.success())
+}
+
+#[cfg(target_os = "windows")]
+fn process_is_alive(pid: u64) -> bool {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    // What GetExitCodeProcess reports while the process has not ended.
+    const STILL_ACTIVE: u32 = 259;
+    // SAFETY: the handle is closed before returning; the out-pointer is valid.
+    unsafe {
+        let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid as u32) else {
+            return false;
+        };
+        let mut code = 0;
+        let alive = GetExitCodeProcess(process, &mut code).is_ok() && code == STILL_ACTIVE;
+        let _ = CloseHandle(process);
+        alive
+    }
 }
 
 pub fn message_text(message: &Value) -> String {
@@ -238,6 +260,48 @@ pub fn message_text(message: &Value) -> String {
         .filter_map(|block| block["text"].as_str())
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// The skills a sent message loads and the text after them. pi keeps a
+/// message that used `/skill:name` with the skill's instructions in front,
+/// each in a `<skill name="…" location="…">…</skill>` block.
+pub fn split_skill_blocks(text: &str) -> (Vec<&str>, &str) {
+    let mut names = Vec::new();
+    let mut rest = text;
+    loop {
+        let Some(after) = rest.trim_start().strip_prefix("<skill name=\"") else {
+            break;
+        };
+        let (Some(name_end), Some(block_end)) = (after.find('"'), after.find("\n</skill>")) else {
+            break;
+        };
+        if name_end > block_end {
+            break;
+        }
+        names.push(&after[..name_end]);
+        rest = &after[block_end + "\n</skill>".len()..];
+    }
+    if names.is_empty() {
+        (names, text)
+    } else {
+        (names, rest.trim_start())
+    }
+}
+
+/// A sent message as it was typed: the skill instructions in front become
+/// `/skill:name` again, unless the text already names the skill.
+pub fn typed_text(text: &str) -> String {
+    let (skills, rest) = split_skill_blocks(text);
+    let mut typed = String::new();
+    for skill in skills {
+        let command = format!("/skill:{skill}");
+        if !rest.contains(&command) {
+            typed.push_str(&command);
+            typed.push(' ');
+        }
+    }
+    typed.push_str(rest);
+    typed.trim_end().to_string()
 }
 
 pub fn one_line(text: &str, limit: usize) -> String {
@@ -256,10 +320,10 @@ pub fn one_line(text: &str, limit: usize) -> String {
 pub fn relative_age(modified: SystemTime) -> String {
     let seconds = modified.elapsed().map_or(0, |elapsed| elapsed.as_secs());
     match seconds {
-        0..60 => "now".to_string(),
-        60..3_600 => format!("{}m", seconds / 60),
-        3_600..86_400 => format!("{}h", seconds / 3_600),
-        _ => format!("{}d", seconds / 86_400),
+        0..60 => t!("age-now"),
+        60..3_600 => t!("age-minutes", count = seconds / 60),
+        3_600..86_400 => t!("age-hours", count = seconds / 3_600),
+        _ => t!("age-days", count = seconds / 86_400),
     }
 }
 
@@ -275,7 +339,11 @@ pub fn display_path(path: &Path) -> String {
 }
 
 pub fn home_directory() -> Option<PathBuf> {
-    std::env::var_os("HOME").map(PathBuf::from)
+    #[cfg(target_os = "windows")]
+    let variable = "USERPROFILE";
+    #[cfg(not(target_os = "windows"))]
+    let variable = "HOME";
+    std::env::var_os(variable).map(PathBuf::from)
 }
 
 /// The app's own files (settings, projects, plugins): `~/Library/Application
@@ -285,6 +353,13 @@ pub fn app_data_directory() -> Option<PathBuf> {
     if cfg!(target_os = "macos") {
         return Some(home_directory()?.join("Library/Application Support/pi-gpui"));
     }
+    if cfg!(target_os = "windows") {
+        return std::env::var_os("APPDATA")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .map(|path| path.join("pi-gpui"))
+            .or_else(|| Some(home_directory()?.join("AppData/Roaming/pi-gpui")));
+    }
     Some(xdg_directory("XDG_CONFIG_HOME", ".config")?.join("pi-gpui"))
 }
 
@@ -293,6 +368,13 @@ pub fn app_data_directory() -> Option<PathBuf> {
 pub fn app_cache_directory() -> Option<PathBuf> {
     if cfg!(target_os = "macos") {
         return Some(home_directory()?.join("Library/Caches/pi-gpui"));
+    }
+    if cfg!(target_os = "windows") {
+        return std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .map(|path| path.join("pi-gpui/cache"))
+            .or_else(|| Some(home_directory()?.join("AppData/Local/pi-gpui/cache")));
     }
     Some(xdg_directory("XDG_CACHE_HOME", ".cache")?.join("pi-gpui"))
 }
@@ -307,7 +389,7 @@ fn xdg_directory(variable: &str, fallback: &str) -> Option<PathBuf> {
 
 pub(crate) fn same_directory(cwd: &str, workspace: &Path) -> bool {
     let cwd = Path::new(cwd);
-    cwd == workspace || cwd.canonicalize().is_ok_and(|cwd| cwd == workspace)
+    cwd == workspace || crate::platform::canonical(cwd).is_ok_and(|cwd| cwd == workspace)
 }
 
 pub(crate) fn trim_line(line: &[u8]) -> &[u8] {
@@ -330,10 +412,49 @@ mod tests {
     use std::io::Write as _;
 
     #[test]
+    fn skill_blocks_come_off_a_sent_message() {
+        let block = |name: &str| {
+            format!(
+                "<skill name=\"{name}\" location=\"/s/{name}/SKILL.md\">\nReferences are relative to /s/{name}.\n\nDo it.\n</skill>"
+            )
+        };
+        // pi's form: the instructions, then the request.
+        let stored = format!("{}\n\nfix the tests", block("commit"));
+        assert_eq!(
+            split_skill_blocks(&stored),
+            (vec!["commit"], "fix the tests")
+        );
+        assert_eq!(typed_text(&stored), "/skill:commit fix the tests");
+        // The app's form keeps the names in the message.
+        let stored = format!(
+            "{}\n\n{}\n\nfix it, then /skill:commit like /skill:plain",
+            block("commit"),
+            block("plain")
+        );
+        assert_eq!(split_skill_blocks(&stored).0, ["commit", "plain"]);
+        assert_eq!(
+            typed_text(&stored),
+            "fix it, then /skill:commit like /skill:plain"
+        );
+        // A skill alone, and text without skills.
+        assert_eq!(typed_text(&block("commit")), "/skill:commit");
+        assert_eq!(
+            split_skill_blocks("plain <skill> text"),
+            (vec![], "plain <skill> text")
+        );
+        assert_eq!(typed_text("plain"), "plain");
+    }
+
+    #[test]
     fn workspace_encoding_matches_pi() {
         assert_eq!(
             encode_workspace(Path::new("/Users/me/projects/pi-gpui")),
             "--Users-me-projects-pi-gpui--"
+        );
+        // Windows, with the path as `platform::canonical` gives it.
+        assert_eq!(
+            encode_workspace(Path::new(r"C:\Users\JC")),
+            "--C--Users-JC--"
         );
     }
 
@@ -341,15 +462,17 @@ mod tests {
     fn title_prefers_latest_session_name() {
         let directory = std::env::temp_dir().join(format!("pi-gpui-test-{}", std::process::id()));
         fs::create_dir_all(&directory).expect("temp dir");
-        let workspace = directory.canonicalize().expect("canonical");
+        let workspace = crate::platform::canonical(&directory).expect("canonical");
         let session = workspace.join("session.jsonl");
         let mut file = File::create(&session).expect("session file");
-        writeln!(
-            file,
-            r#"{{"type":"session","version":3,"id":"x","cwd":"{}"}}"#,
-            workspace.display()
-        )
-        .expect("write");
+        // serde_json escapes the backslashes Windows paths contain.
+        let header = serde_json::json!({
+            "type": "session",
+            "version": 3,
+            "id": "x",
+            "cwd": workspace.to_string_lossy(),
+        });
+        writeln!(file, "{header}").expect("write");
         writeln!(file, r#"{{"type":"message","id":"a","message":{{"role":"user","content":"  \nFirst question\nsecond line"}}}}"#).expect("write");
         drop(file);
         assert_eq!(
@@ -375,4 +498,5 @@ mod tests {
         assert_eq!(read_title(&session, Path::new("/elsewhere")), None);
         fs::remove_dir_all(&directory).ok();
     }
+
 }

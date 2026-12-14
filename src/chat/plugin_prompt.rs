@@ -227,7 +227,7 @@ impl ChatView {
         let masked = input.is_masked();
         let empty = input.text().trim().is_empty();
 
-        let hint = |keys: &'static str, text: &'static str| {
+        let hint = |keys: &'static str, text: String| {
             h_flex().gap(px(4.)).child(KeyHint::new(keys)).child(
                 Label::new(text)
                     .size(LabelSize::XSmall)
@@ -264,7 +264,11 @@ impl ChatView {
                             },
                         )
                         .icon_size(IconSize::XSmall)
-                        .tooltip(Tooltip::text(if masked { "Show" } else { "Hide" }))
+                        .tooltip(Tooltip::text(if masked {
+                            t!("plugin-show")
+                        } else {
+                            t!("plugin-hide")
+                        }))
                         .on_click(cx.listener({
                             let key = key.clone();
                             move |this, _, _, cx| this.toggle_prompt_mask(&key, cx)
@@ -326,7 +330,7 @@ impl ChatView {
                                 })),
                         )
                         .child(
-                            Button::new(("prompt-cancel", position), "Cancel")
+                            Button::new(("prompt-cancel", position), t!("plugin-cancel"))
                                 .size(ButtonSize::Medium)
                                 .on_click(cx.listener({
                                     let key = key.clone();
@@ -339,11 +343,11 @@ impl ChatView {
                 .child(
                     h_flex()
                         .gap(px(12.))
-                        .child(hint("Enter", "submit"))
-                        .child(hint("Esc", "cancel"))
+                        .child(hint("Enter", t!("plugin-key-submit")))
+                        .child(hint("Esc", t!("plugin-key-cancel")))
                         .when(prompt.secret, |this| {
                             this.child(
-                                Label::new("Goes to the plugin, not to the model or the chat")
+                                Label::new(t!("plugin-secret-note"))
                                     .size(LabelSize::XSmall)
                                     .color(Color::Placeholder),
                             )

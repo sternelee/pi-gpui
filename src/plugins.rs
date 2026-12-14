@@ -288,10 +288,10 @@ impl PluginRegistry {
                 }
             };
             if self.plugins.iter().any(|plugin| plugin.id == parsed.id) {
-                errors.push(format!(
-                    "Plugin {} is already loaded; skipped the copy in {}.",
-                    parsed.id,
-                    plugin_dir.display()
+                errors.push(t!(
+                    "plugin-already-loaded",
+                    id = parsed.id,
+                    folder = plugin_dir.display()
                 ));
                 continue;
             }
@@ -356,7 +356,7 @@ impl PluginRegistry {
                 eprintln!("pi-gpui: plugin not loaded: {error}");
             }
             cx.emit(PluginEvent::Notify {
-                message: format!("Plugins not loaded: {}", errors.join("; ")),
+                message: t!("plugin-not-loaded", errors = errors.join("; ")),
                 color: Color::Warning,
             });
         }
@@ -628,16 +628,23 @@ impl PluginRegistry {
         let secret = !is_form && params["secret"].as_bool().unwrap_or(false);
         let prompt = PluginPrompt {
             plugin_id: plugin_id.clone(),
-            title: text("title").unwrap_or_else(|| if is_form { "" } else { "Input" }.into()),
+            title: text("title").unwrap_or_else(|| {
+                if is_form {
+                    String::new()
+                } else {
+                    t!("plugin-input")
+                }
+                .into()
+            }),
             description: text("description"),
             placeholder: text("placeholder").unwrap_or_else(|| {
                 if secret {
-                    "Paste or type the value".into()
+                    t!("plugin-secret-placeholder").into()
                 } else {
-                    "Type your answer".into()
+                    t!("plugin-type-your-answer").into()
                 }
             }),
-            submit_label: text("submitLabel").unwrap_or_else(|| "Submit".into()),
+            submit_label: text("submitLabel").unwrap_or_else(|| t!("plugin-submit").into()),
             secret,
             form,
             id,
@@ -889,7 +896,7 @@ impl PluginRegistry {
             PluginState::Running(process) => {
                 if let Err(error) = process.send(message) {
                     let name = plugin.name.clone();
-                    self.notify(format!("Plugin \"{name}\" is unavailable: {error}"), cx);
+                    self.notify(t!("plugin-unavailable", name = name, error = error), cx);
                 }
             }
             PluginState::Starting => plugin.pending.push(message),
@@ -935,6 +942,7 @@ impl PluginRegistry {
                 .current_dir(&plugin.dir)
                 .env("PATH", crate::platform::path_with_executable_dir(&program))
                 .env("PI_GPUI_PLUGIN_DIR", &plugin.dir);
+            crate::platform::hide_console(&mut command);
             JsonlProcess::spawn(&mut command).map_err(|error| error.to_string())
         });
         match spawned {
@@ -962,17 +970,14 @@ impl PluginRegistry {
                     cx.spawn(async move |this, cx| pump_plugin(this, pump_id, receiver, cx).await);
                 if let Some(error) = failure {
                     let name = plugin.name.clone();
-                    self.notify(
-                        format!("Plugin \"{name}\" does not accept messages: {error}"),
-                        cx,
-                    );
+                    self.notify(t!("plugin-no-messages", name = name, error = error), cx);
                 }
             }
             Err(error) => {
                 plugin.state = PluginState::Stopped;
                 plugin.pending.clear();
                 let name = plugin.name.clone();
-                self.notify(format!("Could not start plugin \"{name}\": {error}"), cx);
+                self.notify(t!("plugin-could-not-start", name = name, error = error), cx);
             }
         }
         cx.notify();
@@ -1136,10 +1141,7 @@ impl PluginRegistry {
         eprintln!("pi-gpui: plugin {plugin_id} exited ({status:?})");
         if status.is_some_and(|status| !status.success()) {
             let details = stderr_tail.lines().last().unwrap_or_default().to_string();
-            self.notify(
-                format!("Plugin \"{name}\" stopped with an error. {details}"),
-                cx,
-            );
+            self.notify(t!("plugin-stopped", name = name, details = details), cx);
         }
     }
 

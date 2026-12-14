@@ -9,6 +9,11 @@
 //! `PI_GPUI_REPOSITORY` overrides the result, for a build from a tarball or a
 //! CI checkout whose remote is not the release repository. When neither is
 //! available the fallback keeps the build reproducible.
+//!
+//! On Windows the app icon and its name live inside the `.exe` too: Explorer,
+//! the taskbar and Task Manager read them from there, and gpui loads the
+//! window icon from the same resource. Other systems need nothing for that
+//! (the macOS bundle and the Linux desktop entry carry their own icons).
 
 use std::process::Command;
 
@@ -29,6 +34,19 @@ fn main() {
     println!("cargo:rerun-if-env-changed=PI_GPUI_REPOSITORY");
     println!("cargo:rerun-if-changed=.git/config");
     println!("cargo:rerun-if-changed=.git/HEAD");
+
+    println!("cargo:rerun-if-changed=resources/windows/pi-gpui.ico");
+    #[cfg(target_os = "windows")]
+    {
+        let mut resource = winresource::WindowsResource::new();
+        // Resource id 1 by default, which is the one gpui asks for.
+        resource.set_icon("resources/windows/pi-gpui.ico");
+        resource.set("ProductName", "Pi GPUI");
+        resource.set("FileDescription", "Pi GPUI");
+        if let Err(error) = resource.compile() {
+            panic!("could not put the icon into the .exe: {error}");
+        }
+    }
 }
 
 /// `origin`'s GitHub owner/repo, if this checkout has one.

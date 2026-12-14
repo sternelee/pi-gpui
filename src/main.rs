@@ -1,3 +1,14 @@
+// A release build is a window app: started from Explorer it must not open a
+// console next to its window. Debug builds keep the console for their log.
+#![cfg_attr(
+    all(target_os = "windows", not(debug_assertions)),
+    windows_subsystem = "windows"
+)]
+
+// First, so that every module after it can use the `t!` macro.
+#[macro_use]
+mod i18n;
+
 mod attachments;
 mod backend;
 #[cfg(all(debug_assertions, target_os = "macos"))]
@@ -76,6 +87,12 @@ fn main() {
         octet::debug_turn(prompt);
         return;
     }
+    // Release tooling: licenses of the syntax definitions bundled for code
+    // highlighting, appended to THIRD_PARTY_LICENSES.txt.
+    if std::env::args().nth(1).as_deref() == Some("--syntax-licenses") {
+        print!("{}", two_face::acknowledgement::listing().to_md());
+        return;
+    }
     // Usage: pi-gpui [workspace | pi-gpui://link]. A workspace is added to
     // the sidebar and a new session is opened in it. Linux link handlers pass
     // the link as the argument (resources/pi-gpui.desktop).
@@ -86,7 +103,7 @@ fn main() {
         .nth(1)
         .filter(|_| initial_link.is_none())
         .map(PathBuf::from)
-        .map(|path| match path.canonicalize() {
+        .map(|path| match platform::canonical(&path) {
             Ok(path) if path.is_dir() => path,
             Ok(path) => {
                 eprintln!("pi-gpui: {} is not a directory", path.display());
@@ -133,6 +150,10 @@ fn main() {
         file_tree::bind_keys(cx);
         hub::bind_keys(cx);
         cx.bind_keys([crate::keys::key_binding("cmd-q", Quit, None, cx)]);
+        // Windows users close a window with Alt+F4; the custom title bar does
+        // not leave that to the system.
+        #[cfg(target_os = "windows")]
+        cx.bind_keys([crate::keys::key_binding("alt-f4", Quit, None, cx)]);
         #[cfg(target_os = "macos")]
         cx.bind_keys([
             KeyBinding::new("cmd-h", Hide, None),
@@ -151,6 +172,9 @@ fn main() {
             updater::AutoUpdater::global(cx).update(cx, |updater, cx| updater.check(true, cx));
         });
         cx.set_menus(app_menus());
+        // The menus are in the language of the interface.
+        cx.observe_global::<i18n::UserLanguages>(|cx| cx.set_menus(app_menus()))
+            .detach();
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();
@@ -246,67 +270,67 @@ fn app_menus() -> Vec<Menu> {
             disabled: false,
             name: "Pi GPUI".into(),
             items: vec![
-                MenuItem::action("About Pi GPUI", About),
-                MenuItem::action("Check for Updates…", CheckForUpdates),
+                MenuItem::action(t!("menu-about"), About),
+                MenuItem::action(t!("menu-check-for-updates"), CheckForUpdates),
                 MenuItem::separator(),
-                MenuItem::action("Settings…", hub::OpenSettings),
+                MenuItem::action(t!("menu-settings"), hub::OpenSettings),
                 MenuItem::separator(),
-                MenuItem::os_submenu("Services", SystemMenuType::Services),
+                MenuItem::os_submenu(t!("menu-services"), SystemMenuType::Services),
                 MenuItem::separator(),
-                MenuItem::action("Hide Pi GPUI", Hide),
-                MenuItem::action("Hide Others", HideOthers),
-                MenuItem::action("Show All", ShowAll),
+                MenuItem::action(t!("menu-hide"), Hide),
+                MenuItem::action(t!("menu-hide-others"), HideOthers),
+                MenuItem::action(t!("menu-show-all"), ShowAll),
                 MenuItem::separator(),
-                MenuItem::action("Quit Pi GPUI", Quit),
+                MenuItem::action(t!("menu-quit"), Quit),
             ],
         },
         Menu {
             disabled: false,
-            name: "File".into(),
+            name: t!("menu-file").into(),
             items: vec![
-                MenuItem::action("New Session", hub::NewChat),
-                MenuItem::action("Close Session", hub::CloseChat),
-                MenuItem::action("Reload All Sessions", hub::ReloadSessions),
-                MenuItem::action("Add Project…", hub::AddWorkspace),
+                MenuItem::action(t!("menu-new-session"), hub::NewChat),
+                MenuItem::action(t!("menu-close-session"), hub::CloseChat),
+                MenuItem::action(t!("menu-reload-sessions"), hub::ReloadSessions),
+                MenuItem::action(t!("menu-add-project"), hub::AddWorkspace),
                 MenuItem::separator(),
-                MenuItem::action("Search Sessions…", hub::SearchSessions),
+                MenuItem::action(t!("menu-search-sessions"), hub::SearchSessions),
             ],
         },
         Menu {
             disabled: false,
-            name: "Edit".into(),
+            name: t!("menu-edit").into(),
             items: vec![
-                MenuItem::os_action("Undo", Undo, OsAction::Undo),
-                MenuItem::os_action("Redo", Redo, OsAction::Redo),
+                MenuItem::os_action(t!("menu-undo"), Undo, OsAction::Undo),
+                MenuItem::os_action(t!("menu-redo"), Redo, OsAction::Redo),
                 MenuItem::separator(),
-                MenuItem::os_action("Cut", Cut, OsAction::Cut),
-                MenuItem::os_action("Copy", Copy, OsAction::Copy),
-                MenuItem::os_action("Paste", Paste, OsAction::Paste),
-                MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
+                MenuItem::os_action(t!("menu-cut"), Cut, OsAction::Cut),
+                MenuItem::os_action(t!("menu-copy"), Copy, OsAction::Copy),
+                MenuItem::os_action(t!("menu-paste"), Paste, OsAction::Paste),
+                MenuItem::os_action(t!("menu-select-all"), SelectAll, OsAction::SelectAll),
             ],
         },
         Menu {
             disabled: false,
-            name: "View".into(),
+            name: t!("menu-view").into(),
             items: vec![
-                MenuItem::action("Left Panel", hub::ToggleLeftDock),
-                MenuItem::action("Right Panel", hub::ToggleRightDock),
-                MenuItem::action("Files", hub::ToggleFiles),
-                MenuItem::action("Changes", hub::ToggleChanges),
+                MenuItem::action(t!("menu-left-panel"), hub::ToggleLeftDock),
+                MenuItem::action(t!("menu-right-panel"), hub::ToggleRightDock),
+                MenuItem::action(t!("menu-files"), hub::ToggleFiles),
+                MenuItem::action(t!("menu-changes"), hub::ToggleChanges),
                 MenuItem::separator(),
-                MenuItem::action("Session Tree", chat::ToggleTree),
-                MenuItem::action("Change Model", chat::ToggleModelPicker),
-                MenuItem::action("Expand or Collapse Step Details", hub::ToggleDetails),
+                MenuItem::action(t!("menu-session-tree"), chat::ToggleTree),
+                MenuItem::action(t!("menu-change-model"), chat::ToggleModelPicker),
+                MenuItem::action(t!("menu-toggle-details"), hub::ToggleDetails),
                 MenuItem::separator(),
-                MenuItem::action("Enter Full Screen", hub::ToggleFullScreen),
+                MenuItem::action(t!("menu-enter-full-screen"), hub::ToggleFullScreen),
             ],
         },
         Menu {
             disabled: false,
-            name: "Window".into(),
+            name: t!("menu-window").into(),
             items: vec![
-                MenuItem::action("Minimize", hub::Minimize),
-                MenuItem::action("Zoom", hub::Zoom),
+                MenuItem::action(t!("menu-minimize"), hub::Minimize),
+                MenuItem::action(t!("menu-zoom"), hub::Zoom),
             ],
         },
     ]

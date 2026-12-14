@@ -1,6 +1,6 @@
 # Pi GPUI
 
-A native desktop app for the [octet](https://github.com/skaft-software/octet) coding agent, written in Rust with [GPUI](https://www.gpui.rs), the UI framework behind Zed — through [gpui-fast](https://github.com/longbridge/gpui-fast), a fork that keeps what did not change between frames. No Electron, no webview. octet runs inside this binary: same models, extensions, skills and sessions as the terminal. For macOS and Linux.
+A native desktop app for the [octet](https://github.com/skaft-software/octet) coding agent, written in Rust with [GPUI](https://www.gpui.rs), the UI framework behind Zed — through [gpui-fast](https://github.com/longbridge/gpui-fast), a fork that keeps what did not change between frames. No Electron, no webview. octet runs inside this binary: same models, extensions, skills and sessions as the terminal. For macOS, Linux and Windows (beta).
 
 The app is 16 MB, its window is up in about 0.4 s, and it uses about 75 MB of memory at idle. Electron agents take 0.5 to 1.1 s and 190 to 430 MB. Measured on an M1 Pro with no projects open, counting each app's own processes ([method and script](docs/BENCHMARKS.md)).
 
@@ -12,11 +12,7 @@ The app is 16 MB, its window is up in about 0.4 s, and it uses about 75 MB of me
 
 macOS 13 or newer, Apple silicon:
 
-```sh
-brew install --cask bytesbay/tap/pi-gpui
-```
-
-Or download `Pi-GPUI-*.dmg` (or the zip the updater uses) from [Releases](https://github.com/sternelee/pi-gpui/releases) and move the app to Applications. Releases are signed with a Developer ID certificate and notarized by Apple.
+Download `Pi-GPUI-*-aarch64.dmg` from [Releases](https://github.com/sternelee/pi-gpui/releases) and move the app to Applications. Releases are signed with a Developer ID certificate and notarized by Apple. The updater downloads the `Pi-GPUI-*-aarch64.zip` from the same place, so a manual install can be the zip too.
 
 Linux:
 
@@ -26,11 +22,15 @@ curl -fsSL https://pi-gpui.dev/install.sh | sh
 
 The [script](site/install.sh) puts the app in `~/.local/pi-gpui.app`, links `~/.local/bin/pi-gpui` and adds a launcher entry. It needs no root. Or unpack `pi-gpui-*-linux-*.tar.gz` from [Releases](https://github.com/sternelee/pi-gpui/releases) yourself. It runs on X11 and Wayland and needs glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36) and a Vulkan driver. See [Linux](#linux) for what differs from the Mac app.
 
+Windows (x86_64, Windows 10 or newer, beta):
+
+Download `pi-gpui-*-x86_64-windows.zip` from [Releases](https://github.com/sternelee/pi-gpui/releases), unpack it anywhere you can write, and run `pi-gpui.app\bin\pi-gpui.exe`. The build is not code-signed yet, so SmartScreen asks once: "More info" → "Run anyway". The Windows build came in with the upstream merge and has not been run on this fork's octet app yet; on macOS and Linux it is unaffected.
+
 To open a project from a link, any tool can do this:
 
 ```sh
 open "pi-gpui://open?workspace=/path/to/project&session=/path/to/session.jsonl"      # macOS
-pi-gpui "pi-gpui://open?workspace=/path/to/project&session=/path/to/session.jsonl"   # Linux
+pi-gpui "pi-gpui://open?workspace=/path/to/project&session=/path/to/session.jsonl"   # Linux and Windows
 ```
 
 The session is optional: without one, the project opens with a new session.
@@ -44,6 +44,7 @@ Plugins can draw live views inside tool calls, in any language. [This one](examp
 ## Features
 
 - Projects and their sessions in a sidebar. Every open session runs its own agent, so switching never stops work.
+- The interface in English, Polish, Russian, Ukrainian or Simplified Chinese: Settings → Language follows the system by default, and a file in the languages folder adds a language or fixes one ([docs/LANGUAGES.md](docs/LANGUAGES.md)).
 - Slash commands: `/compact`, `/tree`, `/fork`, `/clone`, `/model`, `/thinking`, `/new`, `/name`, `/session`, `/copy`, `/export`.
 - Side panels like Zed's docks: projects on the left; the project's files (colored by git status) and its git changes in a floating panel on the right. Right-click a panel's tab to move it to the other side; drag a panel's edge to resize it.
 - Session tree with keyboard navigation: move the session to any point of its history, optionally summarizing the branch you leave.

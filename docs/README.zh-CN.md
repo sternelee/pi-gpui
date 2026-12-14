@@ -1,6 +1,6 @@
 # Pi GPUI
 
-[octet](https://github.com/skaft-software/octet) 编程智能体的原生桌面客户端，用 Rust 和 [GPUI](https://www.gpui.rs)（Zed 编辑器使用的 UI 框架）编写，经 [gpui-fast](https://github.com/longbridge/gpui-fast)（一个 fork）。没有 Electron，也没有 webview。octet 直接运行在本应用进程内，模型、扩展、技能和会话与终端里完全一致。支持 macOS 和 Linux。
+[octet](https://github.com/skaft-software/octet) 编程智能体的原生桌面客户端，用 Rust 和 [GPUI](https://www.gpui.rs)（Zed 编辑器使用的 UI 框架）编写，经 [gpui-fast](https://github.com/longbridge/gpui-fast)（一个 fork）。没有 Electron，也没有 webview。octet 直接运行在本应用进程内，模型、扩展、技能和会话与终端里完全一致。支持 macOS、Linux 和 Windows（测试版）。
 
 应用大小 16 MB，窗口约 0.4 秒出现，空闲时占用约 75 MB 内存。基于 Electron 的客户端需要 0.5 到 1.1 秒和 190 到 430 MB（[测试方法](BENCHMARKS.md)）。
 
@@ -10,11 +10,7 @@
 
 macOS 13 或更高版本，Apple silicon：
 
-```sh
-brew install --cask bytesbay/tap/pi-gpui
-```
-
-也可以从 [Releases](https://github.com/sternelee/pi-gpui/releases) 下载 `Pi-GPUI-*.dmg`（或更新器使用的 zip），把应用拖进「应用程序」。安装包经过 Apple 签名和公证。
+从 [Releases](https://github.com/sternelee/pi-gpui/releases) 下载 `Pi-GPUI-*-aarch64.dmg`，把应用拖进「应用程序」。安装包经过 Apple 签名和公证。更新器下载同一位置的 `Pi-GPUI-*-aarch64.zip`，所以手动安装也可以用 zip。
 
 Linux：
 
@@ -23,6 +19,10 @@ curl -fsSL https://pi-gpui.dev/install.sh | sh
 ```
 
 脚本把应用装到 `~/.local/pi-gpui.app`，不需要 root。支持 X11 和 Wayland，需要 glibc 2.35 或更高版本（Ubuntu 22.04、Debian 12、Fedora 36）和 Vulkan 驱动。Linux 上快捷键用 `Ctrl` 代替 `⌘`，设置在 `~/.config/pi-gpui`。
+
+Windows（x86_64，Windows 10 或更高版本，测试版）：
+
+从 [Releases](https://github.com/sternelee/pi-gpui/releases) 下载 `pi-gpui-*-x86_64-windows.zip`，解压到任意有写权限的位置，运行 `pi-gpui.app\bin\pi-gpui.exe`。安装包还没有代码签名，SmartScreen 会提示一次：点「更多信息」→「仍要运行」。Windows 版随上游合并进来，尚未在本分支的 octet 版本上运行过；macOS 和 Linux 不受影响。
 
 用链接打开项目，任何工具都可以：
 
@@ -34,6 +34,7 @@ session 可省略；省略时以新会话打开该项目。
 
 ## 功能
 
+- 界面语言支持英语、波兰语、俄语、乌克兰语和简体中文：设置 → 语言默认跟随系统，在语言文件夹里放一个文件即可新增语言或修改现有文案（[docs/LANGUAGES.md](LANGUAGES.md)）。
 - 侧边栏显示项目和各自的会话。每个打开的会话都运行自己的智能体，切换会话不会中断工作。
 - 斜杠命令：`/compact`、`/tree`、`/fork`、`/clone`、`/model`、`/thinking`、`/new`、`/name`、`/session`、`/copy`、`/export`。
 - 类 Zed 的侧面板：左侧是项目；项目的文件（按 git 状态着色）与 git 改动在右侧浮动面板。右键面板标签可移到另一侧，拖动面板边缘可调整大小。

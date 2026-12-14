@@ -485,7 +485,7 @@ impl FilesPanel {
     fn render_menu(&self, menu: &FileMenu, cx: &mut Context<Self>) -> AnyElement {
         let colors = cx.theme().colors.clone();
         let is_dir = fs::metadata(&menu.path).is_ok_and(|metadata| metadata.is_dir());
-        let item = |id: &'static str, icon: IconName, label: &'static str| {
+        let item = |id: &'static str, icon: IconName, label: String| {
             h_flex()
                 .id(id)
                 .h(px(28.))
@@ -501,23 +501,26 @@ impl FilesPanel {
         let relative = self.relative_path(&menu.path);
         let open = (!is_dir).then(|| {
             let path = path.clone();
-            item("file-menu-open", IconName::File, "Open in editor").on_click(cx.listener(
-                move |this, _, _, cx| {
+            item("file-menu-open", IconName::File, t!("files-open-in-editor")).on_click(
+                cx.listener(move |this, _, _, cx| {
                     this.menu = None;
                     crate::hub::open_in_editor(&path);
                     cx.notify();
-                },
-            ))
+                }),
+            )
         });
         let insert = {
             let relative = relative.clone();
-            item("file-menu-insert", IconName::Message, "Add to message").on_click(cx.listener(
-                move |this, _, _, cx| {
-                    this.menu = None;
-                    cx.emit(FilesEvent::InsertPath(relative.clone()));
-                    cx.notify();
-                },
-            ))
+            item(
+                "file-menu-insert",
+                IconName::Message,
+                t!("files-add-to-message"),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.menu = None;
+                cx.emit(FilesEvent::InsertPath(relative.clone()));
+                cx.notify();
+            }))
         };
         let reveal = {
             let path = path.clone();
@@ -525,9 +528,9 @@ impl FilesPanel {
                 "file-menu-reveal",
                 IconName::FolderOpen,
                 if cfg!(target_os = "macos") {
-                    "Reveal in Finder"
+                    t!("files-reveal-in-finder")
                 } else {
-                    "Show in File Manager"
+                    t!("files-show-in-file-manager")
                 },
             )
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -536,13 +539,16 @@ impl FilesPanel {
                 cx.notify();
             }))
         };
-        let copy = item("file-menu-copy", IconName::Copy, "Copy relative path").on_click(
-            cx.listener(move |this, _, _, cx| {
-                this.menu = None;
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(relative.clone()));
-                cx.notify();
-            }),
-        );
+        let copy = item(
+            "file-menu-copy",
+            IconName::Copy,
+            t!("files-copy-relative-path"),
+        )
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.menu = None;
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(relative.clone()));
+            cx.notify();
+        }));
         deferred(
             anchored().position(menu.position).child(
                 v_flex()
@@ -590,9 +596,9 @@ impl Render for FilesPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.theme().colors.clone();
         let content = if self.workspace.is_none() {
-            self.render_message("Open a session to see its project's files.".into())
+            self.render_message(t!("files-no-session"))
         } else if let Some(error) = &self.error {
-            self.render_message(format!("Could not read the folder: {error}"))
+            self.render_message(t!("files-could-not-read", error = error))
         } else if self.rows.is_empty() && self.refreshing {
             h_flex()
                 .flex_1()
@@ -600,7 +606,7 @@ impl Render for FilesPanel {
                 .child(Spinner::new().size(IconSize::Small).color(Color::Muted))
                 .into_any_element()
         } else if self.rows.is_empty() {
-            self.render_message("This folder is empty.".into())
+            self.render_message(t!("files-empty"))
         } else {
             uniform_list(
                 "file-tree",
@@ -638,7 +644,7 @@ impl Render for FilesPanel {
                     IconButton::new("refresh-files", IconName::Refresh)
                         .size(ButtonSize::Compact)
                         .icon_size(IconSize::XSmall)
-                        .tooltip(Tooltip::text("Refresh"))
+                        .tooltip(Tooltip::text(t!("files-refresh")))
                         .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
                 )
         });
@@ -690,14 +696,15 @@ fn read_directory(directory: &Path) -> Result<Vec<Entry>, String> {
 /// Empty outside a git work tree or when git is missing.
 fn git_state(workspace: &Path) -> GitState {
     let run = |arguments: &[&str]| -> Option<Vec<u8>> {
-        let output = Command::new("git")
+        let mut command = Command::new("git");
+        command
             .arg("-C")
             .arg(workspace)
             .args(arguments)
             .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-            .ok()?;
+            .stderr(Stdio::null());
+        crate::platform::hide_console(&mut command);
+        let output = command.output().ok()?;
         output.status.success().then_some(output.stdout)
     };
     let Some(root) = run(&["rev-parse", "--show-toplevel"]) else {

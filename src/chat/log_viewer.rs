@@ -178,34 +178,28 @@ impl ChatView {
             ToolStatus::Failed => "failed".to_string(),
         }];
         match (running, log.started, log.duration_ms) {
-            (true, Some(started), _) => facts.push(format!("{} s", started.elapsed().as_secs())),
+            (true, Some(started), _) => {
+                facts.push(t!("duration-s", seconds = started.elapsed().as_secs()))
+            }
             (false, _, Some(ms)) => facts.push(format_duration(ms)),
             _ => {}
         }
-        facts.push(match viewer.lines.len() {
-            1 => "1 line".to_string(),
-            count => format!("{count} lines"),
-        });
+        facts.push(t!("log-lines", count = viewer.lines.len()));
 
         // Where the text shown comes from, when it is not everything.
         let note = if viewer.loading {
-            Some("Loading the full log…".to_string())
+            Some(t!("log-loading"))
         } else if let Some(error) = &viewer.error {
-            Some(format!(
-                "The full log is gone ({error}); this is what pi reported."
-            ))
+            Some(t!("log-file-gone", error = error))
         } else if viewer.cut_bytes > 0 {
-            Some(format!(
-                "Showing the last 16 MB; {} MB more are in the log file.",
-                viewer.cut_bytes >> 20
+            Some(t!(
+                "log-showing-the-end",
+                megabytes = viewer.cut_bytes >> 20
             ))
         } else if running && log.file.is_some() {
-            Some(
-                "Live: the newest output (pi sends up to 2,000 lines or 50 KB). The full log opens here when the command ends."
-                    .to_string(),
-            )
+            Some(t!("log-live").to_string())
         } else if !running && viewer.source.is_some() && log.text.contains("Full output: ") {
-            Some("pi cut this output, and its full log file is gone.".to_string())
+            Some(t!("log-cut-and-gone"))
         } else {
             None
         };
@@ -217,9 +211,9 @@ impl ChatView {
                 .py(px(40.))
                 .child(
                     Label::new(if running {
-                        "No output yet…"
+                        t!("log-no-output-yet")
                     } else {
-                        "No output."
+                        t!("log-no-output")
                     })
                     .size(LabelSize::Small)
                     .color(Color::Placeholder),
@@ -338,7 +332,7 @@ impl ChatView {
                                     IconButton::new("log-copy", IconName::Copy)
                                         .size(ButtonSize::Compact)
                                         .icon_size(IconSize::XSmall)
-                                        .tooltip(Tooltip::text("Copy the log"))
+                                        .tooltip(Tooltip::text(t!("log-copy-the-log")))
                                         .on_click(move |_, _, cx| {
                                             cx.write_to_clipboard(gpui::ClipboardItem::new_string(
                                                 copy_text.to_string(),
@@ -349,7 +343,7 @@ impl ChatView {
                                     IconButton::new("log-open", IconName::File)
                                         .size(ButtonSize::Compact)
                                         .icon_size(IconSize::XSmall)
-                                        .tooltip(Tooltip::text("Open in editor"))
+                                        .tooltip(Tooltip::text(t!("log-open-in-editor")))
                                         .on_click(move |_, _, _| {
                                             open_log_in_editor(file.as_deref(), &editor_text)
                                         }),
@@ -358,7 +352,7 @@ impl ChatView {
                                     IconButton::new("log-close", IconName::Close)
                                         .size(ButtonSize::Compact)
                                         .icon_size(IconSize::XSmall)
-                                        .tooltip(Tooltip::with_keys("Close", "Esc"))
+                                        .tooltip(Tooltip::with_keys(t!("log-close"), "Esc"))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.close_log(window, cx)
                                         })),

@@ -129,16 +129,14 @@ fn load_file(path: &Path) -> Result<Vec<UserTheme>, String> {
             .map(|object| theme(object, &stem))
             .collect();
         if themes.is_empty() {
-            return Err("\"themes\" has no themes".to_string());
+            return Err(t!("settings-theme-file-empty"));
         }
         return Ok(themes);
     }
-    let object = value
-        .as_object()
-        .ok_or("the file must contain one JSON object")?;
+    let object = value.as_object().ok_or(t!("settings-not-an-object"))?;
     let user_theme = theme(object, &stem);
     if user_theme.background().is_none() {
-        return Err("needs a \"background\" color (or \"style\": {\"editor.background\"})".into());
+        return Err(t!("settings-theme-needs-background"));
     }
     Ok(vec![user_theme])
 }

@@ -73,7 +73,7 @@ impl HubView {
         cx: &mut Context<Self>,
     ) {
         if self.search.is_none() {
-            let input = cx.new(|cx| TextInput::single_line("Search sessions…", cx));
+            let input = cx.new(|cx| TextInput::single_line(t!("search-placeholder"), cx));
             let subscription = cx.observe(&input, |this, _, cx| this.update_search(cx));
             self.search = Some(SearchPage {
                 input,
@@ -260,9 +260,9 @@ impl HubView {
         let colors = cx.theme().colors.clone();
 
         let toggle = |id: &'static str,
-                      label: &'static str,
+                      label: SharedString,
                       on: bool,
-                      tip: &'static str,
+                      tip: SharedString,
                       keys: &'static str,
                       option: fn(&mut SearchPage),
                       cx: &mut Context<Self>| {
@@ -312,27 +312,27 @@ impl HubView {
             .child(div().flex_1().min_w(px(0.)).child(input.clone()))
             .child(toggle(
                 "search-case",
-                "Aa",
+                "Aa".into(),
                 page.case_sensitive,
-                "Match case",
+                t!("search-match-case").into(),
                 "⌥⌘C",
                 |page| page.case_sensitive = !page.case_sensitive,
                 cx,
             ))
             .child(toggle(
                 "search-word",
-                "ab",
+                "ab".into(),
                 page.whole_word,
-                "Match whole words",
+                t!("search-match-whole-words").into(),
                 "⌥⌘W",
                 |page| page.whole_word = !page.whole_word,
                 cx,
             ))
             .child(toggle(
                 "search-regex",
-                ".*",
+                ".*".into(),
                 page.regex,
-                "Use regular expression",
+                t!("search-use-regular-expression").into(),
                 "⌥⌘X",
                 |page| page.regex = !page.regex,
                 cx,
@@ -345,14 +345,14 @@ impl HubView {
                 .into_any_element()
         } else if page.query.text.is_empty() {
             Label::new(
-                "Searches what you wrote and what pi answered, in the sessions of every project in the sidebar. Tool output isn't searched.",
+                t!("search-about"),
             )
             .size(LabelSize::Small)
             .color(Color::Muted)
             .into_any_element()
         } else {
             let summary = match &page.results {
-                Some(results) if results.matches == 0 => "No matches".to_string(),
+                Some(results) if results.matches == 0 => t!("search-no-matches").to_string(),
                 Some(results) => {
                     let mut text = format!(
                         "{} {} in {} {}",
@@ -383,7 +383,7 @@ impl HubView {
                 .gap(px(6.))
                 .when(page.searching, |this| {
                     this.child(Spinner::new().size(IconSize::XSmall))
-                        .child(LoadingLabel::new("Searching").size(LabelSize::Small))
+                        .child(LoadingLabel::new(t!("search-searching")).size(LabelSize::Small))
                 })
                 .when(!summary.is_empty() && !page.searching, |this| {
                     this.child(
@@ -518,7 +518,7 @@ impl HubView {
                         .ml(px(58.))
                         .py(px(2.))
                         .child(
-                            Label::new("More lines match in this session; open it to see them.")
+                            Label::new(t!("search-more-lines"))
                                 .size(LabelSize::XSmall)
                                 .color(Color::Placeholder),
                         )
@@ -543,11 +543,11 @@ impl HubView {
                     .text_size(px(20.))
                     .line_height(px(28.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("Search sessions"),
+                    .child(t!("search-title")),
             )
             .child(
                 IconButton::new("close-search", IconName::Close)
-                    .tooltip(Tooltip::with_keys("Close search", "esc"))
+                    .tooltip(Tooltip::with_keys(t!("search-close-search"), "esc"))
                     .on_click(cx.listener(|this, _, _, cx| this.close_session_search(cx))),
             );
 

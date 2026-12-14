@@ -28,11 +28,11 @@ impl PanelKind {
         Self::ALL.into_iter().find(|kind| kind.key() == key)
     }
 
-    pub fn title(self) -> &'static str {
+    pub fn title(self) -> String {
         match self {
-            PanelKind::Sessions => "Projects",
-            PanelKind::Files => "Files",
-            PanelKind::Diff => "Changes",
+            PanelKind::Sessions => t!("panel-projects"),
+            PanelKind::Files => t!("panel-files"),
+            PanelKind::Diff => t!("panel-changes"),
         }
     }
 

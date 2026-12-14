@@ -37,17 +37,28 @@ pub fn parse(url: &str) -> Option<OpenRequest> {
 /// Linux only: a second launch hands its folder to the running app.
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 pub fn workspace_link(workspace: &std::path::Path) -> String {
-    use std::os::unix::ffi::OsStrExt as _;
-
     let mut link = String::from("pi-gpui://open?workspace=");
-    for &byte in workspace.as_os_str().as_bytes() {
-        if byte.is_ascii_alphanumeric() || b"/-._~".contains(&byte) {
+    for &byte in path_bytes(workspace).iter() {
+        if byte.is_ascii_alphanumeric() || b"/-._~:".contains(&byte) {
             link.push(byte as char);
         } else {
             link.push_str(&format!("%{byte:02X}"));
         }
     }
     link
+}
+
+/// The path as bytes: its exact bytes on Unix, its UTF-8 on Windows (where
+/// paths are UTF-16 anyway).
+#[cfg(unix)]
+fn path_bytes(path: &std::path::Path) -> std::borrow::Cow<'_, [u8]> {
+    use std::os::unix::ffi::OsStrExt as _;
+    std::borrow::Cow::Borrowed(path.as_os_str().as_bytes())
+}
+
+#[cfg(target_os = "windows")]
+fn path_bytes(path: &std::path::Path) -> std::borrow::Cow<'_, [u8]> {
+    std::borrow::Cow::Owned(path.to_string_lossy().into_owned().into_bytes())
 }
 
 fn percent_decode(value: &str) -> String {

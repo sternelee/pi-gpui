@@ -477,14 +477,16 @@ impl TextInput {
     }
 
     fn image_label(&self) -> String {
-        let count = self
-            .attachments
-            .iter()
-            .filter(|attachment| {
-                attachment.kind == AttachmentKind::Image && attachment.label.starts_with("Image ")
+        // The first number no pasted image has yet.
+        (1usize..)
+            .map(|number| t!("attachment-image", number = number))
+            .find(|label| {
+                !self
+                    .attachments
+                    .iter()
+                    .any(|attachment| attachment.label == *label)
             })
-            .count();
-        format!("Image {}", count + 1)
+            .unwrap_or_default()
     }
 
     /// Moves an offset that falls inside a chip to the chip's nearer edge.
@@ -535,6 +537,22 @@ impl TextInput {
 
     pub fn text(&self) -> SharedString {
         self.content.clone()
+    }
+
+    /// The cursor's offset in `text()`, when nothing is selected.
+    pub fn cursor(&self) -> Option<usize> {
+        self.selected_range
+            .is_empty()
+            .then_some(self.selected_range.start)
+    }
+
+    /// Replaces `range` of `text()` and puts the cursor after the new text.
+    pub fn replace_range(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) {
+        self.record_undo(EditKind::Other);
+        self.replace(range, text);
+        self.marked_range = None;
+        self.plugin_insertion = None;
+        cx.notify();
     }
 
     pub fn set_text(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {

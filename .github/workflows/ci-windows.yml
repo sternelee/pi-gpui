@@ -1,0 +1,40 @@
+# Builds and tests the Windows app on every change to the code, so a release
+# never finds out about a Windows break. The zip is kept as an artifact for
+# trying a change before it is released.
+#
+# Separate from ci.yml so the Windows and Linux CI can evolve independently.
+name: CI Windows
+
+on:
+  push:
+    branches: [main]
+    paths: ["src/**", "assets/**", "extensions/**", "Cargo.*", "rust-toolchain.toml", "script/bundle-windows.ps1", "script/third-party-licenses.sh", "resources/**", ".github/workflows/ci-windows.yml"]
+  pull_request:
+    paths: ["src/**", "assets/**", "extensions/**", "Cargo.*", "rust-toolchain.toml", "script/bundle-windows.ps1", "script/third-party-licenses.sh", "resources/**", ".github/workflows/ci-windows.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Test
+        run: cargo test --locked
+
+      - name: Install cargo-about
+        run: cargo install cargo-about --locked --features cli --version 0.9.3
+
+      - name: Build the zip
+        run: pwsh -File script/bundle-windows.ps1
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pi-gpui-windows-${{ runner.arch }}
+          path: target/release/pi-gpui-*-windows.zip
+          retention-days: 14

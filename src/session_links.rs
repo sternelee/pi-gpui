@@ -143,15 +143,24 @@ pub fn inspect(file: &Path) -> LinkState {
     let handle = match File::open(file) {
         Ok(handle) => handle,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return unavailable("file not found", format!("{shown} doesn't exist."));
+            return unavailable(
+                t!("link-file-not-found"),
+                t!("link-file-not-found-long", file = shown),
+            );
         }
         Err(error) => {
-            return unavailable("can't be read", format!("{shown} can't be read: {error}."));
+            return unavailable(
+                t!("link-unreadable"),
+                t!("link-unreadable-long", file = shown, error = error),
+            );
         }
     };
     let mut first = Vec::new();
     if let Err(error) = BufReader::new(handle).read_until(b'\n', &mut first) {
-        return unavailable("can't be read", format!("{shown} can't be read: {error}."));
+        return unavailable(
+            t!("link-unreadable"),
+            t!("link-unreadable-long", file = shown, error = error),
+        );
     }
     let header: Option<Value> = serde_json::from_slice(sessions::trim_line(&first)).ok();
     let Some(cwd) = header
@@ -160,8 +169,8 @@ pub fn inspect(file: &Path) -> LinkState {
         .and_then(|header| header["cwd"].as_str())
     else {
         return unavailable(
-            "not a pi session",
-            format!("{shown} isn't a pi session file."),
+            t!("link-not-a-session"),
+            t!("link-not-a-session-long", file = shown),
         );
     };
     let workspace = PathBuf::from(cwd);
@@ -173,7 +182,7 @@ pub fn inspect(file: &Path) -> LinkState {
     LinkState::Session { workspace, title }
 }
 
-fn unavailable(short: &str, long: String) -> LinkState {
+fn unavailable(short: String, long: String) -> LinkState {
     LinkState::Unavailable {
         short: short.to_string(),
         long,

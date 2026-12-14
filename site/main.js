@@ -3,31 +3,72 @@
 
 const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-// Latest release: version in the pill and a direct link to the zip.
-fetch("https://api.github.com/repos/bytesbay/pi-gpui/releases/latest")
+// Latest release: version in the pill and direct links to the Mac zips.
+fetch("https://api.github.com/repos/sternelee/pi-gpui/releases/latest")
   .then((response) => (response.ok ? response.json() : Promise.reject()))
-  .then((release) => {
-    const asset = (release.assets || []).find((a) => a.name.endsWith(".zip"));
+  .then(async (release) => {
     document.querySelectorAll("[data-version]").forEach((el) => {
       el.textContent = `${release.tag_name} is out`;
     });
-    if (asset) {
-      document.querySelectorAll("[data-download]").forEach((el) => {
+    // The Mac zips are Pi-GPUI-<version>-<arch>.zip; other systems' archives
+    // have lowercase names.
+    const assets = release.assets || [];
+    const zip = (arch) =>
+      assets.find((a) => a.name.startsWith("Pi-GPUI-") && a.name.endsWith(`-${arch}.zip`));
+    const link = (selector, asset) => {
+      if (!asset) return;
+      document.querySelectorAll(selector).forEach((el) => {
         el.href = asset.browser_download_url;
       });
-    }
+    };
+    const intel = zip("x86_64");
+    link("[data-download-intel]", intel);
+    link(
+      "[data-download-windows]",
+      assets.find((a) => a.name.endsWith("-x86_64-windows.zip")),
+    );
+    // Only Chromium says which CPU a Mac has; Safari and Firefox report
+    // "Intel" on every Mac, so Apple silicon is the default.
+    const cpu = await navigator.userAgentData
+      ?.getHighEntropyValues?.(["architecture"])
+      .catch(() => null);
+    const onIntelMac = cpu?.architecture === "x86" && navigator.userAgentData.platform === "macOS";
+    link("[data-download]", (onIntelMac && intel) || zip("aarch64"));
   })
   .catch(() => {});
 
-// On Linux the install command is the main button, not the Mac download.
-if (/Linux/.test(navigator.userAgent) && !/Android/.test(navigator.userAgent)) {
+// GitHub stars next to the GitHub links, like 213 or 1.2k.
+fetch("https://api.github.com/repos/sternelee/pi-gpui")
+  .then((response) => (response.ok ? response.json() : Promise.reject()))
+  .then((repo) => {
+    const n = repo.stargazers_count;
+    if (typeof n !== "number") return;
+    const text = n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1).replace(/\.0$/, "")}k` : String(n);
+    document.querySelectorAll("[data-stars]").forEach((el) => {
+      const badge = document.createElement("span");
+      badge.className = "stars";
+      badge.textContent = `★ ${text}`;
+      badge.setAttribute("aria-label", `${n} stars`);
+      el.append(badge);
+    });
+  })
+  .catch(() => {});
+
+// On Linux and Windows the main button is that system's, not the Mac
+// download, and the one in the navigation leads to its install step.
+const visitorOs = /Windows/.test(navigator.userAgent)
+  ? "windows"
+  : /Linux/.test(navigator.userAgent) && !/Android/.test(navigator.userAgent)
+    ? "linux"
+    : null;
+if (visitorOs) {
   document.querySelectorAll("[data-os]").forEach((el) => {
-    el.classList.toggle("btn-ghost", el.dataset.os !== "linux");
+    el.classList.toggle("btn-ghost", el.dataset.os !== visitorOs);
   });
   document.querySelectorAll(".nav [data-download]").forEach((el) => {
     el.removeAttribute("data-download");
-    el.href = "#linux";
-    el.textContent = "Install";
+    el.href = `#${visitorOs}`;
+    if (visitorOs === "linux") el.textContent = "Install";
   });
 }
 

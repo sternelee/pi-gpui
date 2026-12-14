@@ -86,9 +86,9 @@ impl PromptForm {
                 required: question["required"].as_bool().unwrap_or(true),
                 placeholder: text(&question["placeholder"]).unwrap_or_else(|| {
                     if options.is_empty() {
-                        "Type your answer".into()
+                        t!("plugin-type-your-answer").into()
                     } else {
-                        "Other".into()
+                        t!("plugin-other").into()
                     }
                 }),
                 options,

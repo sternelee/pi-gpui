@@ -52,13 +52,13 @@ impl FileStatus {
         }
     }
 
-    fn description(self) -> &'static str {
+    fn description(self) -> String {
         match self {
-            FileStatus::Modified => "Modified",
-            FileStatus::Added => "Added",
-            FileStatus::Deleted => "Deleted",
-            FileStatus::Renamed => "Renamed",
-            FileStatus::Untracked => "Untracked",
+            FileStatus::Modified => t!("changes-modified"),
+            FileStatus::Added => t!("changes-added"),
+            FileStatus::Deleted => t!("changes-deleted"),
+            FileStatus::Renamed => t!("changes-renamed"),
+            FileStatus::Untracked => t!("changes-untracked"),
         }
     }
 }
@@ -185,10 +185,7 @@ impl DiffPanel {
         }
         let additions: usize = changes.files.iter().map(|file| file.additions).sum();
         let deletions: usize = changes.files.iter().map(|file| file.deletions).sum();
-        let files = match changes.files.len() {
-            1 => "1 file".to_string(),
-            count => format!("{count} files"),
-        };
+        let files = t!("changes-files", count = changes.files.len());
         Some(format!("{files}  +{additions} −{deletions}"))
     }
 
@@ -225,7 +222,7 @@ impl DiffPanel {
         let path = file.path.clone();
         let full_path = root.join(&file.path);
         let tooltip = match &file.old_path {
-            Some(old_path) => format!("{} from {old_path}", file.status.description()),
+            Some(old_path) => t!("changes-renamed-from", path = old_path),
             None => format!(
                 "{}: {}",
                 file.status.description(),
@@ -307,7 +304,7 @@ impl DiffPanel {
                 .px(px(28.))
                 .py(px(4.))
                 .child(
-                    Label::new("Binary file")
+                    Label::new(t!("changes-binary-file"))
                         .size(LabelSize::XSmall)
                         .color(Color::Placeholder),
                 )
@@ -318,7 +315,7 @@ impl DiffPanel {
                 .px(px(28.))
                 .py(px(4.))
                 .child(
-                    Label::new("No text changes")
+                    Label::new(t!("changes-no-text-changes"))
                         .size(LabelSize::XSmall)
                         .color(Color::Placeholder),
                 )
@@ -395,7 +392,7 @@ impl DiffPanel {
             .when(hidden > 0, |this| {
                 this.child(
                     div().px(px(16.)).py(px(4.)).child(
-                        Label::new(format!("{hidden} more lines not shown"))
+                        Label::new(t!("changes-more-lines", count = hidden))
                             .size(LabelSize::XSmall)
                             .color(Color::Placeholder),
                     ),
@@ -411,22 +408,20 @@ impl Render for DiffPanel {
         self.animation.set_active(loading || self.refreshing, cx);
         let colors = cx.theme().colors.clone();
         let content = match &self.state {
-            State::NoProject => {
-                self.render_message("Open a session to see its project's changes.".into())
-            }
+            State::NoProject => self.render_message(t!("changes-no-session")),
             State::Loading => h_flex()
                 .flex_1()
                 .justify_center()
                 .gap(px(8.))
                 .child(Spinner::new().size(IconSize::Small).color(Color::Muted))
-                .child(LoadingLabel::new("Reading git diff…").size(LabelSize::Small))
+                .child(LoadingLabel::new(t!("changes-reading-git-diff")).size(LabelSize::Small))
                 .into_any_element(),
-            State::NotARepository => {
-                self.render_message("This project is not a git repository.".into())
+            State::NotARepository => self.render_message(t!("changes-not-a-repository")),
+            State::Failed(error) => {
+                self.render_message(t!("changes-git-diff-failed", error = error))
             }
-            State::Failed(error) => self.render_message(format!("git diff failed: {error}")),
             State::Loaded(changes) if changes.files.is_empty() => {
-                self.render_message("No changes against HEAD.".into())
+                self.render_message(t!("changes-none"))
             }
             State::Loaded(changes) => {
                 let root = changes.root.clone();
@@ -457,13 +452,10 @@ impl Render for DiffPanel {
                 .border_color(colors.border_variant)
                 .child(
                     div().flex_1().min_w(px(0.)).child(
-                        Label::new(
-                            self.summary()
-                                .unwrap_or_else(|| "Working tree against HEAD".to_string()),
-                        )
-                        .size(LabelSize::XSmall)
-                        .color(Color::Muted)
-                        .truncate(),
+                        Label::new(self.summary().unwrap_or_else(|| t!("changes-title")))
+                            .size(LabelSize::XSmall)
+                            .color(Color::Muted)
+                            .truncate(),
                     ),
                 )
                 .child(
@@ -471,7 +463,7 @@ impl Render for DiffPanel {
                         .size(ButtonSize::Compact)
                         .icon_size(IconSize::XSmall)
                         .loading(self.refreshing)
-                        .tooltip(Tooltip::text("Refresh"))
+                        .tooltip(Tooltip::text(t!("changes-refresh")))
                         .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
                 )
         });
@@ -531,17 +523,20 @@ impl GitError {
 }
 
 fn git(directory: &Path, arguments: &[&str]) -> Result<String, GitError> {
-    let output = Command::new("git")
+    let mut command = Command::new("git");
+    command
         .arg("-C")
         .arg(directory)
         .args(arguments)
-        .stdin(Stdio::null())
+        .stdin(Stdio::null());
+    crate::platform::hide_console(&mut command);
+    let output = command
         .output()
-        .map_err(|error| GitError::Spawn(format!("could not run git: {error}")))?;
+        .map_err(|error| GitError::Spawn(t!("changes-could-not-run-git", error = error)))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         return Err(GitError::Failed(if stderr.is_empty() {
-            format!("git exited with {}", output.status)
+            t!("changes-git-exited-with", status = output.status)
         } else {
             stderr
         }));

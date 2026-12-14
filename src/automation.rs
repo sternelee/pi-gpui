@@ -89,6 +89,25 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<(
                 dispatch_key(window, keystroke, cx).await?;
             }
         }
+        // `hold cmd` or `hold cmd-shift`, then `hold` (nothing) to let go.
+        "hold" => {
+            let modifiers = if rest.is_empty() {
+                Modifiers::default()
+            } else {
+                // "cmd-shift" parses as the modifiers of a keystroke "cmd-shift-a".
+                // `Keystroke::parse` wants a `&'static str`; this debug-only
+                // helper leaks one small string per `hold` command.
+                let source: &'static str = Box::leak(format!("{rest}-a").into_boxed_str());
+                Keystroke::parse(source)
+                    .map_err(|error| error.to_string())?
+                    .modifiers
+            };
+            let target =
+                update(window, cx, |window, _| native_window(window))?.ok_or("no native window")?;
+            // SAFETY: as in `settle`.
+            unsafe { send_modifiers(target, modifiers) };
+            settle(window, cx).await?;
+        }
         "type" => {
             for character in rest.chars() {
                 dispatch_key(window, typed(character), cx).await?;
@@ -108,6 +127,52 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<(
                 unsafe { send_mouse(target, *event, x, y) };
                 settle(window, cx).await?;
             }
+        }
+        "drag" => {
+            let mut numbers = rest.split_whitespace().map(str::parse::<f64>);
+            let (Some(Ok(x)), Some(Ok(y)), Some(Ok(to_x)), Some(Ok(to_y))) = (
+                numbers.next(),
+                numbers.next(),
+                numbers.next(),
+                numbers.next(),
+            ) else {
+                return Err("expected `x y to_x to_y`".into());
+            };
+            let target =
+                update(window, cx, |window, _| native_window(window))?.ok_or("no native window")?;
+            // Press, a few steps on the way with the button held, release.
+            const STEPS: u32 = 6;
+            let mut events = vec![(MouseEvent::Move, x, y), (MouseEvent::Down, x, y)];
+            for step in 1..=STEPS {
+                let part = f64::from(step) / f64::from(STEPS);
+                events.push((
+                    MouseEvent::Drag,
+                    x + (to_x - x) * part,
+                    y + (to_y - y) * part,
+                ));
+            }
+            events.push((MouseEvent::Up, to_x, to_y));
+            for (event, x, y) in events {
+                // SAFETY: as in `settle`.
+                unsafe { send_mouse(target, event, x, y) };
+                settle(window, cx).await?;
+            }
+        }
+        "scroll" => {
+            let mut numbers = rest.split_whitespace().map(str::parse::<f64>);
+            let (Some(Ok(x)), Some(Ok(y)), Some(Ok(dx)), Some(Ok(dy))) = (
+                numbers.next(),
+                numbers.next(),
+                numbers.next(),
+                numbers.next(),
+            ) else {
+                return Err("expected `x y dx dy`".into());
+            };
+            let target =
+                update(window, cx, |window, _| native_window(window))?.ok_or("no native window")?;
+            // SAFETY: as in `settle`.
+            unsafe { send_scroll(target, x, y, dx, dy) };
+            settle(window, cx).await?;
         }
         "wait" => {
             let milliseconds: u64 = rest.parse().map_err(|_| "wait needs milliseconds")?;
@@ -202,6 +267,8 @@ struct NativeWindow {
 enum MouseEvent {
     Move,
     Down,
+    /// A move with the left button held.
+    Drag,
     Up,
 }
 
@@ -215,10 +282,12 @@ struct NSPoint {
 /// corner, as AppKit would. The event never passes through the system, so the
 /// real pointer stays where it is.
 unsafe fn send_mouse(target: NativeWindow, event: MouseEvent, x: f64, y: f64) {
-    // NSEventTypeMouseMoved, NSEventTypeLeftMouseDown, NSEventTypeLeftMouseUp.
+    // NSEventTypeMouseMoved, NSEventTypeLeftMouseDown,
+    // NSEventTypeLeftMouseDragged, NSEventTypeLeftMouseUp.
     let (kind, clicks): (usize, isize) = match event {
         MouseEvent::Move => (5, 0),
         MouseEvent::Down => (1, 1),
+        MouseEvent::Drag => (6, 1),
         MouseEvent::Up => (2, 1),
     };
     // AppKit counts from the bottom left corner.
@@ -246,8 +315,81 @@ unsafe fn send_mouse(target: NativeWindow, event: MouseEvent, x: f64, y: f64) {
         let _: () = match event {
             MouseEvent::Move => msg_send![target.view, mouseMoved: native],
             MouseEvent::Down => msg_send![target.view, mouseDown: native],
+            MouseEvent::Drag => msg_send![target.view, mouseDragged: native],
             MouseEvent::Up => msg_send![target.view, mouseUp: native],
         };
+    }
+}
+
+/// Hands gpui's view a change of the held modifier keys, as AppKit sends it
+/// when one is pressed or released.
+unsafe fn send_modifiers(target: NativeWindow, modifiers: Modifiers) {
+    // NSEventModifierFlagShift, Control, Option, Command.
+    let flags = [
+        (modifiers.shift, 1usize << 17),
+        (modifiers.control, 1 << 18),
+        (modifiers.alt, 1 << 19),
+        (modifiers.platform, 1 << 20),
+    ]
+    .into_iter()
+    .filter(|(held, _)| *held)
+    .fold(0usize, |flags, (_, flag)| flags | flag);
+    unsafe {
+        let process: *mut Object = msg_send![class!(NSProcessInfo), processInfo];
+        let timestamp: f64 = msg_send![process, systemUptime];
+        let nil: *mut Object = std::ptr::null_mut();
+        let empty: *mut Object = msg_send![class!(NSString), string];
+        // NSEventTypeFlagsChanged.
+        let native: *mut Object = msg_send![class!(NSEvent),
+            keyEventWithType: 12usize
+            location: NSPoint { x: 0., y: 0. }
+            modifierFlags: flags
+            timestamp: timestamp
+            windowNumber: target.number as isize
+            context: nil
+            characters: empty
+            charactersIgnoringModifiers: empty
+            isARepeat: false
+            keyCode: 55u16];
+        if !native.is_null() {
+            let _: () = msg_send![target.view, flagsChanged: native];
+        }
+    }
+}
+
+/// Hands gpui's view a trackpad-like scroll by (`dx`, `dy`) points at (`x`,
+/// `y`) from the window's top left corner. AppKit has no constructor for
+/// scroll events, so this one is made from a Core Graphics event that is
+/// never posted.
+unsafe fn send_scroll(target: NativeWindow, x: f64, y: f64, dx: f64, dy: f64) {
+    unsafe {
+        let event = CGEventCreateScrollWheelEvent2(
+            std::ptr::null_mut(),
+            SCROLL_UNIT_PIXEL,
+            2,
+            dy.round() as i32,
+            dx.round() as i32,
+            0,
+        );
+        if event.is_null() {
+            return;
+        }
+        // The event has no window, so AppKit reports its place on the screen
+        // (counted from the bottom left corner) as the place in the window,
+        // and gpui subtracts that from the window's height.
+        let screen = CGDisplayBounds(CGMainDisplayID());
+        CGEventSetLocation(
+            event,
+            NSPoint {
+                x,
+                y: screen.height - (target.height - y),
+            },
+        );
+        let native: *mut Object = msg_send![class!(NSEvent), eventWithCGEvent: event];
+        if !native.is_null() {
+            let _: () = msg_send![target.view, scrollWheel: native];
+        }
+        CFRelease(event);
     }
 }
 
@@ -289,7 +431,25 @@ unsafe extern "C" {
         image_option: u32,
     ) -> *mut c_void;
     fn CGImageRelease(image: *mut c_void);
+    fn CGEventCreateScrollWheelEvent2(
+        source: *mut c_void,
+        units: u32,
+        wheel_count: u32,
+        wheel1: i32,
+        wheel2: i32,
+        wheel3: i32,
+    ) -> *mut c_void;
+    fn CGEventSetLocation(event: *mut c_void, location: NSPoint);
+    fn CGMainDisplayID() -> u32;
+    fn CGDisplayBounds(display: u32) -> CGRect;
 }
+
+#[link(name = "CoreFoundation", kind = "framework")]
+unsafe extern "C" {
+    fn CFRelease(object: *mut c_void);
+}
+
+const SCROLL_UNIT_PIXEL: u32 = 0;
 
 const WINDOW_LIST_INCLUDING_WINDOW: u32 = 1 << 3;
 const IMAGE_BOUNDS_IGNORE_FRAMING: u32 = 1 << 0;
