@@ -261,6 +261,10 @@ impl SettingsSection {
 /// even when the read itself finishes before the next animation frame.
 const MIN_READ_SPIN: Duration = Duration::from_millis(400);
 
+/// The octet bundle that runs pi extensions. The Pi extensions field only
+/// means something once it is installed: without it nothing loads them.
+const PI_COMPAT_BUNDLE: &str = "octet-pi-compat";
+
 /// The extension section of the settings page.
 #[derive(Default)]
 struct ExtensionsPage {
@@ -274,8 +278,23 @@ struct ExtensionsPage {
     /// The read whose answer counts. A read that finishes after a newer one
     /// has started is dropped instead of overwriting the newer list.
     read_seq: u64,
-    /// The last finished action's output, and what it was.
-    last: Option<(crate::octet::extensions::Action, crate::octet::extensions::Output)>,
+    /// The last finished action's output, and what it was. The label is a
+    /// sentence, not an `Action`: pi extensions have actions of their own.
+    last: Option<(SharedString, crate::octet::extensions::Output)>,
+    /// The pi packages pi's settings list, read with the bundles.
+    pi_installed: Option<Vec<crate::octet::pi_extensions::Entry>>,
+    /// Whether pi is on this machine. Probed with the list, in the background:
+    /// the lookup can start a login shell, which must not run in a render.
+    pi_available: bool,
+    /// The source typed into the Pi extensions field.
+    pi_input: Option<Entity<TextInput>>,
+    /// The pi action in flight, for its busy row and to refuse a second one.
+    pi_running: Option<SharedString>,
+    /// The last pi action's output, shown inside the Pi group: its result
+    /// belongs next to its field, not at the bottom of the bundle catalog.
+    pi_last: Option<(SharedString, crate::octet::extensions::Output)>,
+    /// The pi output pane scrolls on its own.
+    pi_output_scroll: gpui::ScrollHandle,
     /// The archive chosen for `--path`.
     archive: Option<PathBuf>,
     /// The task of an in-flight action, so closing the page does not orphan it.
@@ -1602,7 +1621,9 @@ impl HubView {
             || self.opening_session.is_some()
             || self.plugins.read(cx).has_busy_status()
             || self.settings_page.as_ref().is_some_and(|page| {
-                page.extensions.running.is_some() || page.extensions.reading
+                page.extensions.running.is_some()
+                    || page.extensions.reading
+                    || page.extensions.pi_running.is_some()
             })
             || self.workspaces.iter().any(|entry| {
                 entry.refreshing
@@ -3255,7 +3276,14 @@ impl HubView {
                 ui_font: text_field(settings.ui_font_family.clone(), ".SystemUIFont", cx),
                 code_font: text_field(settings.buffer_font_family.clone(), "JetBrains Mono NL", cx),
                 plugin_fields: Default::default(),
-                            extensions: ExtensionsPage::default(),
+                extensions: ExtensionsPage {
+                    pi_input: Some(text_field(
+                        SharedString::default(),
+                        "npm:pi-btw, git:github.com/you/ext, or a path",
+                        cx,
+                    )),
+                    ..ExtensionsPage::default()
+                },
             });
             self.ensure_plugin_fields(cx);
                     self.read_extensions(cx);
@@ -3966,6 +3994,103 @@ impl HubView {
                 .into_any_element(),
         ];
 
+        // Pi extensions come first, for the same reason the action in flight
+        // does: the field is the row the reader came for, and the bundle
+        // catalog below it is long enough to push it off screen. They are a
+        // separate group because they are a separate thing - the adapter
+        // mirrors pi's own setup, so the field installs through pi's package
+        // manager and the list is what pi recorded there. This app never
+        // writes pi's settings itself.
+        if installed_ids.contains(&PI_COMPAT_BUNDLE) {
+            let busy = running || extensions.pi_running.is_some();
+            rows.push(
+                h_flex()
+                    .pt(px(16.))
+                    .pb(px(4.))
+                    .gap(px(6.))
+                    .child(
+                        Label::new("Pi extensions")
+                            .size(LabelSize::Small)
+                            .color(Color::Placeholder)
+                            .weight(FontWeight::MEDIUM),
+                    )
+                    .child(div().flex_1())
+                    .into_any_element(),
+            );
+            if let Some(input) = &extensions.pi_input {
+                let field = div()
+                    .w(px(260.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(colors.border)
+                    .bg(colors.editor_background)
+                    .key_context(SETTINGS_FIELD_CONTEXT)
+                    .on_action(cx.listener(|this, _: &crate::chat::Submit, _, cx| {
+                        this.install_pi_extension(cx)
+                    }))
+                    .child(input.clone());
+                let install = Button::new("pi-extension-install", "Install")
+                    .size(ButtonSize::Compact)
+                    .disabled(busy)
+                    .on_click(cx.listener(|this, _, _, cx| this.install_pi_extension(cx)));
+                let description = if extensions.pi_available {
+                    "npm:package, git:github.com/you/ext, or a path. `pi install` puts it in pi's settings, which octet-pi-compat mirrors."
+                } else {
+                    "pi is not on PATH: install pi, or start the app from a shell that has it."
+                };
+                rows.push(row(
+                    "Install a pi extension".into(),
+                    description.into(),
+                    h_flex()
+                        .gap(px(6.))
+                        .child(field)
+                        .child(install)
+                        .into_any_element(),
+                ));
+            }
+            if let Some(action) = &extensions.pi_running {
+                rows.push(
+                    h_flex()
+                        .gap(px(8.))
+                        .py(px(8.))
+                        .px(px(8.))
+                        .mb(px(4.))
+                        .rounded(px(6.))
+                        .bg(colors.ghost_element_selected)
+                        .child(Spinner::new().size(IconSize::XSmall).color(Color::Accent))
+                        .child(Label::new(action.clone()).size(LabelSize::Small))
+                        .into_any_element(),
+                );
+            }
+            if let Some((label, output)) = &extensions.pi_last {
+                rows.push(Self::render_output(
+                    "pi-extension-output",
+                    label,
+                    output,
+                    &extensions.pi_output_scroll,
+                    &colors,
+                ));
+            }
+            for entry in extensions.pi_installed.as_deref().unwrap_or_default() {
+                let source = entry.source.clone();
+                let id = source.clone();
+                let remove = Button::new(
+                    ElementId::Name(format!("pi-extension-remove:{source}").into()),
+                    "Remove",
+                )
+                .size(ButtonSize::Compact)
+                .disabled(busy)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.remove_pi_extension(id.clone(), cx)
+                }));
+                rows.push(row(
+                    source.into(),
+                    "Installed in pi's settings.".into(),
+                    remove.into_any_element(),
+                ));
+            }
+        }
+
         // The action in flight goes first, right under the heading: it is the
         // one row the reader has to see, and the catalog below it is long
         // enough to push a trailing row off screen.
@@ -4134,73 +4259,90 @@ impl HubView {
         ));
 
         // The action in flight, or the last one's output.
-        if let Some((action, output)) = &extensions.last {
-            let ok = output.succeeded();
-            let text = output.text();
-            rows.push(
-                v_flex()
-                    .gap(px(6.))
-                    .py(px(12.))
-                    .border_t_1()
-                    .border_color(colors.border_variant)
-                    .child(
-                        h_flex()
-                            .gap(px(6.))
-                            .child(
-                                Icon::new(if ok {
-                                    IconName::Check
-                                } else {
-                                    IconName::Warning
-                                })
-                                .size(IconSize::XSmall)
-                                .color(if ok { Color::Success } else { Color::Error }),
-                            )
-                            .child(
-                                Label::new(if ok {
-                                    format!("{}: done", Self::action_label(action))
-                                } else {
-                                    format!("{}: failed", Self::action_label(action))
-                                })
-                                .size(LabelSize::Small),
-                            )
-                            .child(div().flex_1())
-                            .child(
-                                Label::new(output.command.clone())
-                                    .size(LabelSize::XSmall)
-                                    .color(Color::Placeholder)
-                                    .truncate(),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("extension-output")
-                            .max_h(px(180.))
-                            .min_h(px(0.))
-                            .overflow_y_scroll()
-                            .track_scroll(&extensions.output_scroll)
-                            .px(px(10.))
-                            .py(px(8.))
-                            .rounded(px(6.))
-                            .bg(colors.editor_background)
-                            .child(
-                                Label::new(if text.is_empty() {
-                                    "No output.".to_string()
-                                } else {
-                                    text
-                                })
-                                .size(LabelSize::XSmall)
-                                .color(Color::Muted),
-                            ),
-                    )
-                    .into_any_element(),
-            );
+        if let Some((label, output)) = &extensions.last {
+            rows.push(Self::render_output(
+                "extension-output",
+                label,
+                output,
+                &extensions.output_scroll,
+                &colors,
+            ));
         }
 
         rows
     }
 
-    /// Reads what octet has installed, on a background task: it touches the
-    /// filesystem, and the page must not block on it.
+    /// What an action printed: its name, how it ended, the command line, and
+    /// the output itself. The same block for octet's actions and pi's.
+    fn render_output(
+        id: &'static str,
+        label: &str,
+        output: &crate::octet::extensions::Output,
+        scroll: &gpui::ScrollHandle,
+        colors: &crate::ui::ThemeColors,
+    ) -> AnyElement {
+        let ok = output.succeeded();
+        let text = output.text();
+        v_flex()
+            .gap(px(6.))
+            .py(px(12.))
+            .border_t_1()
+            .border_color(colors.border_variant)
+            .child(
+                h_flex()
+                    .gap(px(6.))
+                    .child(
+                        Icon::new(if ok {
+                            IconName::Check
+                        } else {
+                            IconName::Warning
+                        })
+                        .size(IconSize::XSmall)
+                        .color(if ok { Color::Success } else { Color::Error }),
+                    )
+                    .child(
+                        Label::new(if ok {
+                            format!("{label}: done")
+                        } else {
+                            format!("{label}: failed")
+                        })
+                        .size(LabelSize::Small),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        Label::new(output.command.clone())
+                            .size(LabelSize::XSmall)
+                            .color(Color::Placeholder)
+                            .truncate(),
+                    ),
+            )
+            .child(
+                div()
+                    .id(id)
+                    .max_h(px(180.))
+                    .min_h(px(0.))
+                    .overflow_y_scroll()
+                    .track_scroll(scroll)
+                    .px(px(10.))
+                    .py(px(8.))
+                    .rounded(px(6.))
+                    .bg(colors.editor_background)
+                    .child(
+                        Label::new(if text.is_empty() {
+                            "No output.".to_string()
+                        } else {
+                            text
+                        })
+                        .size(LabelSize::XSmall)
+                        .color(Color::Muted),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// Reads what octet has installed, and what pi has, on a background task:
+    /// both touch the filesystem, and finding `pi` can start a login shell, so
+    /// none of it belongs in a render.
     fn read_extensions(&mut self, cx: &mut Context<Self>) {
         let Some(page) = self.settings_page.as_mut() else {
             return;
@@ -4212,9 +4354,15 @@ impl HubView {
         page.extensions.reading = true;
         cx.notify();
         let started = Instant::now();
-        let read = cx.background_spawn(async { crate::octet::extensions::installed() });
+        let read = cx.background_spawn(async {
+            (
+                crate::octet::extensions::installed(),
+                crate::octet::pi_extensions::installed(),
+                crate::octet::pi_extensions::executable(),
+            )
+        });
         cx.spawn(async move |this, cx| {
-            let installed = read.await;
+            let (installed, pi_installed, pi) = read.await;
             // The list lands as soon as it is known: a read that found
             // something new must not wait on the button's spin.
             this.update(cx, |this, cx| {
@@ -4222,6 +4370,8 @@ impl HubView {
                     && page.extensions.read_seq == seq
                 {
                     page.extensions.installed = Some(installed);
+                    page.extensions.pi_installed = Some(pi_installed);
+                    page.extensions.pi_available = pi.is_some();
                     cx.notify();
                 }
             })
@@ -4273,7 +4423,7 @@ impl HubView {
             this.update(cx, |this, cx| {
                 if let Some(page) = &mut this.settings_page {
                     page.extensions.running = None;
-                    page.extensions.last = Some((action, output));
+                    page.extensions.last = Some((Self::action_label(&action).into(), output));
                     page.extensions.task = None;
                 }
                 this.read_extensions(cx);
@@ -4284,6 +4434,76 @@ impl HubView {
         if let Some(page) = &mut self.settings_page {
             page.extensions.task = Some(handle);
         }
+    }
+
+    /// Installs the pi extension typed into the Pi extensions field.
+    ///
+    /// pi owns that file layout - npm sources, git sources and local paths all
+    /// end up in its agent directory - so the field runs `pi install` instead
+    /// of writing pi's settings behind its back.
+    fn install_pi_extension(&mut self, cx: &mut Context<Self>) {
+        let Some(page) = &self.settings_page else {
+            return;
+        };
+        let Some(input) = &page.extensions.pi_input else {
+            return;
+        };
+        let source = input.read(cx).text().trim().to_string();
+        if source.is_empty() {
+            return;
+        }
+        self.run_pi_action(
+            format!("pi install {source}"),
+            format!("Installing {source}…"),
+            move || crate::octet::pi_extensions::install(&source),
+            cx,
+        );
+    }
+
+    /// Removes one pi extension: `pi remove <source>`.
+    fn remove_pi_extension(&mut self, source: String, cx: &mut Context<Self>) {
+        self.run_pi_action(
+            format!("pi remove {source}"),
+            format!("Removing {source}…"),
+            move || crate::octet::pi_extensions::remove(&source),
+            cx,
+        );
+    }
+
+    /// One pi action on a background task, then a re-read: pi's settings are
+    /// the truth about what is installed, exactly as octet's record is for a
+    /// bundle.
+    fn run_pi_action(
+        &mut self,
+        label: String,
+        busy: String,
+        action: impl FnOnce() -> crate::octet::extensions::Output + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(page) = &mut self.settings_page else {
+            return;
+        };
+        // One at a time: pi takes a package lock too, and two installs in
+        // parallel would look stuck behind each other.
+        if page.extensions.pi_running.is_some() || page.extensions.running.is_some() {
+            return;
+        }
+        page.extensions.pi_running = Some(busy.into());
+        cx.notify();
+        let task = cx.background_spawn(async move { action() });
+        cx.spawn(async move |this, cx| {
+            let output = task.await;
+            this.update(cx, |this, cx| {
+                if let Some(page) = &mut this.settings_page {
+                    page.extensions.pi_running = None;
+                    page.extensions.pi_last = Some((label.into(), output));
+                }
+                this.read_extensions(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Picks a local release archive for `octet extension install --path`.

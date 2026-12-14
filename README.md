@@ -52,6 +52,7 @@ Plugins can draw live views inside tool calls, in any language. [This one](examp
 - Tool approvals: workspace writes and shell calls ask before they run, with the exact effect spelled out in the transcript. Allow once or deny.
 - A tool call that points to other sessions (a subagent's, for example) gets a button that opens them, if their project is in the sidebar.
 - Plugins in any language: buttons, keybindings and status, and live views inside tool calls. [It runs DOOM](examples/plugins/doom). See [docs/PLUGINS.md](docs/PLUGINS.md).
+- octet's extension bundles, installed from the Settings page. With `octet-pi-compat` installed, pi extensions get an install field of their own: type `npm:pi-btw` or a path, and the app runs `pi install` and shows what it said.
 - Per-session model and thinking level from octet's own catalog, without touching the terminal's defaults. Sign in to a provider right in the model picker.
 - A context ring next to the model: context used, prompt-cache totals and token totals for the session, from the agent's own usage records.
 - Compaction: `/compact` or ⌘⇧C summarizes earlier history; the summary is shown where it happened.

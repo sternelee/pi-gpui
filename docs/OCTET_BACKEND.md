@@ -276,6 +276,26 @@ to the top. `ScrollHandle` has no public way to set an offset, so the offset
 cannot be restored after a re-layout; the reader has to scroll back down. Worth
 fixing when gpui exposes a setter, or by keeping the row count stable.
 
+### Pi extensions: through pi's own installer
+
+`octet-pi-compat` is the bundle that runs pi extensions, and it mirrors this
+machine's pi setup: `packages` in pi's `settings.json`, the files under the
+agent directory (`PI_CODING_AGENT_DIR`, else `~/.pi/agent`). It never installs
+anything - "dependencies are never installed automatically" is the adapter's
+own rule - so a package has to be there before the adapter can mirror it.
+
+Putting it there is pi's package manager's job: a source is `npm:`, `git:`, an
+archive or a local path, and resolving, fetching and unpacking it is not
+something to reimplement here. So `src/octet/pi_extensions.rs` runs the user's
+own `pi` - `pi install <source>`, `pi remove <source>` - and shows its output,
+the same rule this document sets for the `octet` CLI. The panel shows the group
+once the adapter is installed, lists what pi recorded, and puts the result next
+to the field: a failure there is a message to read, not something to find by
+scrolling past the bundle catalog.
+
+This is why the app reads `~/.pi/agent/settings.json` but never writes it: pi
+is the only writer, and the app is one reader of what it wrote.
+
 ### Slash commands and where each lands
 
 The commands a pi user will look for, and their path in this app:

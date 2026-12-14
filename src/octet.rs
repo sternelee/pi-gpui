@@ -11,6 +11,7 @@ pub mod custom;
 pub mod extensions;
 pub mod history;
 pub mod models;
+pub mod pi_extensions;
 pub mod reasoning;
 pub mod session;
 pub mod sessions;
