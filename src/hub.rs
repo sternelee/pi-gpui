@@ -7,6 +7,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, AnyView, App, ClickEvent, Context, ElementId, Entity, FocusHandle, Focusable,
@@ -256,6 +257,10 @@ impl SettingsSection {
     }
 }
 
+/// How long the refresh button keeps spinning at least, so a click is answered
+/// even when the read itself finishes before the next animation frame.
+const MIN_READ_SPIN: Duration = Duration::from_millis(400);
+
 /// The extension section of the settings page.
 #[derive(Default)]
 struct ExtensionsPage {
@@ -263,6 +268,12 @@ struct ExtensionsPage {
     installed: Option<Vec<crate::octet::extensions::Installed>>,
     /// The action in flight, for the spinner and to refuse a second one.
     running: Option<crate::octet::extensions::Action>,
+    /// Kept apart from `running`: a read is not an action, it changes nothing
+    /// on disk, so it needs neither the output pane nor the busy row.
+    reading: bool,
+    /// The read whose answer counts. A read that finishes after a newer one
+    /// has started is dropped instead of overwriting the newer list.
+    read_seq: u64,
     /// The last finished action's output, and what it was.
     last: Option<(crate::octet::extensions::Action, crate::octet::extensions::Output)>,
     /// The archive chosen for `--path`.
@@ -1583,16 +1594,16 @@ impl HubView {
     ///
     /// The extensions panel's spinner lives in the main area, not the sidebar,
     /// but it is driven by the same ticker: without it here, an install that
-    /// takes a minute shows a frozen spinner.
+    /// takes a minute shows a frozen spinner. A read counts too - it is short,
+    /// but its spinner sits in the heading while it runs.
     fn sidebar_is_animating(&self, cx: &App) -> bool {
         matches!(self.installation, InstallationState::Checking)
             || self.reloading_sessions
             || self.opening_session.is_some()
             || self.plugins.read(cx).has_busy_status()
-            || self
-                .settings_page
-                .as_ref()
-                .is_some_and(|page| page.extensions.running.is_some())
+            || self.settings_page.as_ref().is_some_and(|page| {
+                page.extensions.running.is_some() || page.extensions.reading
+            })
             || self.workspaces.iter().any(|entry| {
                 entry.refreshing
                     || entry.chats.iter().any(|chat| {
@@ -3932,8 +3943,11 @@ impl HubView {
             button.into_any_element()
         };
 
-        let refresh = IconButton::new("extensions-refresh", IconName::LoadCircle)
+        // Idle, the button says what it does: read the list again. The loading
+        // glyph belongs to a read that is running, and only while it runs.
+        let refresh = IconButton::new("extensions-refresh", IconName::Refresh)
             .size(ButtonSize::Compact)
+            .loading(extensions.reading)
             .tooltip(Tooltip::text("Read the installed extensions again"))
             .on_click(cx.listener(|this, _, _, cx| this.read_extensions(cx)));
         let mut rows: Vec<AnyElement> = vec![
@@ -4188,12 +4202,42 @@ impl HubView {
     /// Reads what octet has installed, on a background task: it touches the
     /// filesystem, and the page must not block on it.
     fn read_extensions(&mut self, cx: &mut Context<Self>) {
+        let Some(page) = self.settings_page.as_mut() else {
+            return;
+        };
+        // A second read is allowed - an install finishing right after a click
+        // needs a fresh list - but only the newest one may answer.
+        let seq = page.extensions.read_seq + 1;
+        page.extensions.read_seq = seq;
+        page.extensions.reading = true;
+        cx.notify();
+        let started = Instant::now();
         let read = cx.background_spawn(async { crate::octet::extensions::installed() });
         cx.spawn(async move |this, cx| {
             let installed = read.await;
+            // The list lands as soon as it is known: a read that found
+            // something new must not wait on the button's spin.
             this.update(cx, |this, cx| {
-                if let Some(page) = &mut this.settings_page {
+                if let Some(page) = &mut this.settings_page
+                    && page.extensions.read_seq == seq
+                {
                     page.extensions.installed = Some(installed);
+                    cx.notify();
+                }
+            })
+            .ok();
+            // Reading a few directories finishes inside a frame, and a spinner
+            // that never paints is a click with no answer. Hold the spin for a
+            // moment the eye can catch.
+            let remaining = MIN_READ_SPIN.saturating_sub(started.elapsed());
+            if !remaining.is_zero() {
+                cx.background_executor().timer(remaining).await;
+            }
+            this.update(cx, |this, cx| {
+                if let Some(page) = &mut this.settings_page
+                    && page.extensions.read_seq == seq
+                {
+                    page.extensions.reading = false;
                     cx.notify();
                 }
             })
