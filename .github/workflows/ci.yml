@@ -1,14 +1,15 @@
-# Builds and tests the Linux app on every change to the code, so a release
-# never finds out about a Linux break. The tarball is kept as an artifact for
-# trying a change before it is released.
+# Tests the app on every change to the code, on the Linux runners, so a Linux
+# break shows up here rather than at release time. Nothing is packaged here:
+# the tarball is built and uploaded in release.yml, and only when a version tag
+# is pushed.
 name: CI
 
 on:
   push:
     branches: [main]
-    paths: ["src/**", "assets/**", "Cargo.*", "rust-toolchain.toml", "script/bundle-linux.sh", "script/linux-deps.sh", "resources/linux/**", ".github/workflows/ci.yml"]
+    paths: ["src/**", "assets/**", "Cargo.*", "rust-toolchain.toml", "script/linux-deps.sh", "resources/linux/**", ".github/workflows/ci.yml"]
   pull_request:
-    paths: ["src/**", "assets/**", "Cargo.*", "rust-toolchain.toml", "script/bundle-linux.sh", "script/linux-deps.sh", "resources/linux/**", ".github/workflows/ci.yml"]
+    paths: ["src/**", "assets/**", "Cargo.*", "rust-toolchain.toml", "script/linux-deps.sh", "resources/linux/**", ".github/workflows/ci.yml"]
   workflow_dispatch:
 
 permissions:
@@ -31,12 +32,3 @@ jobs:
 
       - name: Test
         run: cargo test --locked
-
-      - name: Build the tarball
-        run: script/bundle-linux.sh
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: pi-gpui-linux-${{ runner.arch }}
-          path: target/release/pi-gpui-*-linux-*.tar.gz
-          retention-days: 14
